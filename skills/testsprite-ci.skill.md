@@ -115,8 +115,7 @@ gh secret set TESTSPRITE_API_KEY        # paste when prompted, or pipe on stdin
 ```
 
 (`ci init github --set-secret` does the same.) Never put the key in argv, YAML or
-logs. A non-production endpoint goes in the workflow `env:` as `TESTSPRITE_API_URL`.
-B also needs the platform's deploy token as a secret.
+logs. B also needs the platform's deploy token as a secret.
 
 ## 5. Preflight, then prove it on one real pull request
 
@@ -170,9 +169,9 @@ deployments are filtered out by the `if:`).
   URL) — which in a pull request is the preview, because `ci run --env X --target-url U`
   runs in a `github-pr-<N>` clone of X at U. Outside a pull request they use the environment's
   own URL (`--env`'s, or the default's). A hard-coded URL is left as is and always tests that address.
-- Testing `ci run` locally: a shell that exports `TESTSPRITE_API_URL` or
-  `TESTSPRITE_API_KEY` overrides `--profile` — a `fetch failed` against a healthy API is
-  usually that. Check `env | grep TESTSPRITE_` first.
+- Testing `ci run` locally: a shell that exports `TESTSPRITE_API_KEY` overrides the
+  key `--profile` selects — an unexpected auth failure is usually that. Check
+  which are set first, without printing the key: `env | grep -o '^TESTSPRITE_[A-Z_]*'`.
 
 ## Don'ts
 
