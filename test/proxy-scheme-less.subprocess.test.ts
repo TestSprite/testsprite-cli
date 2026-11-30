@@ -39,18 +39,24 @@ async function startConnectProxy(): Promise<{ port: number; targets: string[] }>
   return { port: (server.address() as AddressInfo).port, targets };
 }
 
+const PROXY_VARIABLES = new Set(['http_proxy', 'https_proxy', 'no_proxy']);
+
+// Environment variable names are case-insensitive on Windows: a child env that
+// holds both `HTTP_PROXY` and `http_proxy` keeps only one of them, and not
+// necessarily the one under test. So the inherited proxy variables are dropped
+// in every spelling instead of being blanked, and each case sets only its own.
+function inheritedEnvWithoutProxy(): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !PROXY_VARIABLES.has(name.toLowerCase())),
+  );
+}
+
 function runCli(env: Record<string, string>) {
   assertFreshBuild(repoRoot, binary);
   return new Promise<{ status: number | null; stdout: string; stderr: string }>(done => {
     const child = spawn(process.execPath, [binary, 'auth', 'status', '--output', 'json'], {
       env: {
-        ...process.env,
-        HTTP_PROXY: '',
-        http_proxy: '',
-        HTTPS_PROXY: '',
-        https_proxy: '',
-        NO_PROXY: '',
-        no_proxy: '',
+        ...inheritedEnvWithoutProxy(),
         TESTSPRITE_API_KEY: 'sk-user-subproc',
         TESTSPRITE_API_URL: 'http://api.proxy-only.example',
         TESTSPRITE_NO_UPDATE_NOTIFIER: '1',

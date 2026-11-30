@@ -53,7 +53,7 @@ export function maybeInstallProxyAgent(deps: ProxyDeps = {}): boolean {
   // `deps.env` is the only input: undici falls back to `process.env` for an
   // undefined option, and rejects a scheme-less `host:port` it reads itself.
   //
-  // A malformed or unsupported proxy value (e.g. `socks5://...`) makes the
+  // A malformed or unsupported proxy value (e.g. `ftp://...`) makes the
   // agent throw. Because this runs at startup, an unguarded throw would abort
   // every command before the CLI's own error handling — so fall back to the
   // default (proxy-less) dispatcher and warn instead of crashing.
