@@ -4,6 +4,10 @@ All notable changes to `@testsprite/testsprite-cli` are documented here. The for
 
 ## [Unreleased]
 
+### Fixed
+
+- **A proxy variable written without a scheme (`HTTPS_PROXY=proxy.corp:3128`) is now honored.** The CLI used to drop it with a warning, connect directly, and on a proxy-only network fail every command with exit 10 "service unavailable". A bare `host:port` is now read as `http://host:port`, the way curl reads it, for `HTTPS_PROXY`, `HTTP_PROXY` and their lower-case spellings (lower-case first), and `NO_PROXY` is read from the same environment. A value that is not a URL at all still warns and falls back to a direct connection. Thanks @akramcodez (#673).
+
 ## [0.18.0]
 
 ### Breaking changes
