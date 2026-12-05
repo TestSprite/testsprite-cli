@@ -13,7 +13,7 @@ import {
   type TunnelClientHandle,
 } from './tunnel-session.js';
 import { TunnelClient, type TunnelClientOptions } from '../vendor/tunnel-client/index.js';
-import { assertLocalPortListening } from './local-target.js';
+import { assertLocalPortListening, type LocalPortProbeDeps } from './local-target.js';
 import { recordTelemetryExtras, recordTelemetryTunnelOpened } from './telemetry.js';
 import type { HttpClient } from './http.js';
 import type { RunWaitSnapshot } from './run-wait.js';
@@ -78,22 +78,12 @@ export function readEnvironmentPreflight<T>(
     .finally(() => clearTimeout(timer));
 }
 
-export function assertNoTunnelOptions(args: {
-  tunnelClientId?: string;
-  cancelOnInterrupt?: boolean;
-}): void {
+export function assertNoTunnelOptions(args: { tunnelClientId?: string }): void {
   if (args.tunnelClientId !== undefined)
     throw localValidationError(
       'tunnel-client',
       '--tunnel-client only applies to a run on a local environment (it attaches the run to an ' +
         'already-running tunnel). Run on one with --env <name>, or remove --tunnel-client',
-    );
-  if (args.cancelOnInterrupt === false)
-    throw localValidationError(
-      'cancel-on-interrupt',
-      '--no-cancel-on-interrupt only applies to a run on a local environment. An ordinary run is never ' +
-        'cancelled when this command stops waiting — Ctrl-C detaches, and `testsprite test ' +
-        'cancel <run-id>` is the way to stop one',
     );
 }
 
@@ -106,7 +96,6 @@ export async function resolveEnvironmentRunTarget(args: {
   knownTest?: RunTargetTest;
   skipTestLookup?: boolean;
   includeBackend?: boolean;
-  dryRun?: boolean;
   projectId?: string;
   environment?: string;
   targetUrl?: string;
@@ -187,9 +176,7 @@ export async function resolveEnvironmentRunTarget(args: {
     const key = `${projectId}:${selected!.name}:${selected!.url}`;
     announce(
       key,
-      args.dryRun
-        ? `Would open a tunnel to ${terminalSafeLine(selected!.url)} (environment "${terminalSafeLine(selected!.name)}").`
-        : `Environment "${terminalSafeLine(selected!.name)}" is on this machine (${terminalSafeLine(selected!.url)}) — opening a tunnel.`,
+      `Environment "${terminalSafeLine(selected!.name)}" is on this machine (${terminalSafeLine(selected!.url)}) — opening a tunnel.`,
     );
   }
   return {
@@ -233,15 +220,15 @@ export interface EnvironmentTunnelContext {
 /** Own tunnel lifecycle and executions, without a client-side dispatch capacity loop. */
 export async function withEnvironmentTunnel<T>(
   opts: CommonOptions & {
-    skipPreflight?: boolean;
     maxConcurrency?: number;
     timeoutSeconds?: number;
     tunnelClientId?: string;
-    cancelOnInterrupt?: boolean;
   },
   deps: ClientFactoryDeps & {
     shutdown?: ShutdownHandle;
     createTunnelClient?: (options: TunnelClientOptions) => TunnelClientHandle;
+    /** How the check that the app is listening dials; a test injects its own. */
+    localPortProbeDeps?: LocalPortProbeDeps;
     sleep?: (ms: number) => Promise<void>;
   },
   targets: ResolvedRunTarget[],
@@ -262,8 +249,9 @@ export async function withEnvironmentTunnel<T>(
     await assertLocalPortListening(
       target.host,
       target.port,
-      { ...opts, ...(target.automatic ? { environmentName: target.environmentName } : {}) },
+      target.automatic ? { environmentName: target.environmentName } : {},
       stderr,
+      deps.localPortProbeDeps,
     );
   }
   const requestTimeoutMs = resolveRequestTimeoutMs(opts, deps.env ?? process.env);
@@ -300,7 +288,7 @@ export async function withEnvironmentTunnel<T>(
   let ownerGone = false;
   let lastLivenessRead = -Infinity;
   const cancel = async (force = false): Promise<void> => {
-    if (!force && (opts.cancelOnInterrupt === false || (session?.adopted && !ownerGone))) return;
+    if (!force && session?.adopted && !ownerGone) return;
     for (const runId of active) {
       try {
         const cancelled = await cleanup(transport => transport.cancelRun(runId));
@@ -421,7 +409,7 @@ export async function withEnvironmentTunnel<T>(
         runWaitContext: true,
         tunnelDetach: {
           runId: closing[0],
-          cancel: cancelled ? 'cancelled' : opts.cancelOnInterrupt === false ? 'skipped' : 'failed',
+          cancel: cancelled ? 'cancelled' : 'failed',
           nextAction,
         },
       });
@@ -499,6 +487,8 @@ export async function emitEnvironmentDispatchPartial(
   context: EnvironmentTunnelContext,
   /** The reason a `notFound` id was not dispatched (`run --testlist`: not a member of the list). */
   notFoundNote?: string,
+  /** Tests whose launch was sent and got no receipt: they may have started. */
+  unconfirmedTestIds: readonly string[] = [],
 ): Promise<void> {
   const message = error instanceof Error ? error.message : String(error);
   const timedOut =
@@ -519,6 +509,8 @@ export async function emitEnvironmentDispatchPartial(
   const notFound = responses.flatMap(response => response.notFound ?? []);
   const seen = new Set([...accepted, ...conflicts, ...deferred].map(row => row.testId));
   for (const id of notFound) seen.add(id);
+  const unconfirmed = unconfirmedTestIds.filter(id => !seen.has(id));
+  for (const id of unconfirmed) seen.add(id);
   const notRunTestIds = testIds.filter(id => !seen.has(id));
   const buckets = {
     conflicts,
@@ -542,13 +534,22 @@ export async function emitEnvironmentDispatchPartial(
           testId,
           reason: 'not dispatched before the owned tunnel closed',
         })),
+        ...unconfirmed.map(testId => ({
+          testId,
+          reason: 'may have started: no launch receipt was received',
+        })),
       ],
     },
     notFoundNote,
   });
   const stderr = terminalSafeWriter(deps.stderr);
   new Output(opts.output, { stdout: deps.stdout, stderr: deps.stderr }).print(
-    { ...output, ...buckets, notRunTestIds },
+    {
+      ...output,
+      ...buckets,
+      notRunTestIds,
+      ...(unconfirmed.length ? { unconfirmedTestIds: unconfirmed } : {}),
+    },
     () => renderRunResults(output.runs, output.results, summary),
   );
   emitCiArtifacts(

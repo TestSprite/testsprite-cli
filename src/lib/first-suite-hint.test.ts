@@ -3,18 +3,19 @@ import { emptyProjectNextStep, firstSuiteNextSteps } from './first-suite-hint.js
 
 describe('firstSuiteNextSteps', () => {
   it('shows a frontend project the local environment beside the deployed one', () => {
-    const text = firstSuiteNextSteps('P', 'frontend');
+    const text = firstSuiteNextSteps('frontend');
     expect(text).toContain(
-      'testsprite project env create P --name default --url https://app.example.com',
+      'testsprite project env create --name default --url https://app.example.com',
     );
     expect(text).toContain(
-      '(an app on this machine: testsprite project env create P --name local --url http://localhost:<port>)',
+      '(an app on this machine: testsprite project env create --name local --url http://localhost:<port>)',
     );
-    expect(text).toContain('testsprite plan --project P');
+    expect(text).toContain('testsprite plan\n');
+    expect(text).not.toContain('--project');
   });
 
   it('shows a backend project only a deployed API', () => {
-    const text = firstSuiteNextSteps('P', 'backend');
+    const text = firstSuiteNextSteps('backend');
     expect(text).toContain('--url https://api.example.com');
     expect(text).not.toContain('--local');
   });

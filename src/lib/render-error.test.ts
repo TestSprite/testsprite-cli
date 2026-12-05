@@ -137,12 +137,8 @@ describe('buildInterruptEnvelope (JSON-mode INTERRUPTED envelope)', () => {
 });
 
 describe('rephraseUnknownOption', () => {
-  it('rephrases --dry-run placed after subcommand', () => {
-    const result = rephraseUnknownOption("error: unknown option '--dry-run'");
-    expect(result).not.toBeNull();
-    expect(result).toContain('--dry-run');
-    expect(result).toContain('global flag');
-    expect(result).toContain('before the subcommand');
+  it('leaves --dry-run alone: it belongs to the commands that preview, not the root', () => {
+    expect(rephraseUnknownOption("error: unknown option '--dry-run'")).toBeNull();
   });
 
   it('rephrases --output placed after subcommand', () => {
@@ -197,16 +193,16 @@ describe('rephraseUnknownOption', () => {
   });
 
   it('example text includes the flag name in the usage hint', () => {
-    const result = rephraseUnknownOption("error: unknown option '--dry-run'");
+    const result = rephraseUnknownOption("error: unknown option '--debug'");
     expect(result).not.toBeNull();
-    expect(result).toContain('testsprite --dry-run');
+    expect(result).toContain('testsprite --debug');
   });
 
-  it('boolean flag (--dry-run) example does NOT include a <value> placeholder', () => {
-    const result = rephraseUnknownOption("error: unknown option '--dry-run'");
+  it('boolean flag (--debug) example does NOT include a <value> placeholder', () => {
+    const result = rephraseUnknownOption("error: unknown option '--debug'");
     expect(result).not.toBeNull();
     expect(result).not.toContain('<value>');
-    expect(result).toContain('testsprite --dry-run <subcommand>');
+    expect(result).toContain('testsprite --debug <subcommand>');
   });
 
   it('value flag (--output) example DOES include a <value> placeholder', () => {

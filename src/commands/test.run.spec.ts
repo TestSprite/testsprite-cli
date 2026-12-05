@@ -144,7 +144,7 @@ describe('createRunCommand — run + wait subcommands exposed', () => {
     expect(names).toContain('wait');
   });
 
-  it('run subcommand has --wait, --timeout, --idempotency-key flags and no --target-url', async () => {
+  it('run subcommand has --wait and --timeout flags, and no --target-url or --idempotency-key', async () => {
     const { createRunCommand } = await import('./test.js');
     const test = createRunCommand();
     const run = test;
@@ -152,7 +152,7 @@ describe('createRunCommand — run + wait subcommands exposed', () => {
     expect(flagNames).toContain('--wait');
     expect(flagNames).toContain('--timeout');
     expect(flagNames).not.toContain('--target-url');
-    expect(flagNames).toContain('--idempotency-key');
+    expect(flagNames).not.toContain('--idempotency-key');
   });
 
   it('wait subcommand has --timeout flag', async () => {
@@ -194,7 +194,6 @@ describe('runTestRun — no-wait (fire and return)', () => {
         profile: 'default',
         output: 'json',
         debug: false,
-        dryRun: false,
         testId: 'test_xyz',
         knownTest: { projectId: 'project_1', type: 'frontend' as const },
         wait: false,
@@ -280,7 +279,6 @@ describe('runTestRun — no-wait (fire and return)', () => {
         profile: 'default',
         output: 'json',
         debug: false,
-        dryRun: false,
         testId: 'test_xyz',
         knownTest: { projectId: 'project_1', type: 'frontend' as const },
         wait: false,
@@ -296,7 +294,7 @@ describe('runTestRun — no-wait (fire and return)', () => {
     expect(seenUrls.some(u => u.includes('/projects/project_1/runs'))).toBe(true);
   });
 
-  it('sends correct idempotency key header when provided', async () => {
+  it('sends no idempotency key header', async () => {
     const { credentialsPath } = makeCreds();
     const seenHeaders: Record<string, string>[] = [];
     const fetchImpl = (async (_input: FetchInput, init: RequestInit = {}) => {
@@ -316,12 +314,10 @@ describe('runTestRun — no-wait (fire and return)', () => {
         profile: 'default',
         output: 'json',
         debug: false,
-        dryRun: false,
         testId: 'test_xyz',
         knownTest: { projectId: 'project_1', type: 'frontend' as const },
         wait: false,
         timeoutSeconds: 60,
-        idempotencyKey: 'test-idem-key-001',
       },
       {
         credentialsPath,
@@ -330,8 +326,8 @@ describe('runTestRun — no-wait (fire and return)', () => {
         sleep: instantSleep,
       },
     );
-    const triggerHeaders = seenHeaders.find(h => h['idempotency-key']);
-    expect(triggerHeaders?.['idempotency-key']).toBe('test-idem-key-001');
+    expect(seenHeaders.length).toBeGreaterThan(0);
+    expect(seenHeaders.some(h => 'idempotency-key' in h)).toBe(false);
   });
 
   it('--output json prints JSON envelope on stdout', async () => {
@@ -343,7 +339,6 @@ describe('runTestRun — no-wait (fire and return)', () => {
         profile: 'default',
         output: 'json',
         debug: false,
-        dryRun: false,
         testId: 'test_xyz',
         knownTest: { projectId: 'project_1', type: 'frontend' as const },
         wait: false,
@@ -353,7 +348,10 @@ describe('runTestRun — no-wait (fire and return)', () => {
     );
     const parsed = JSON.parse(stdout.join('')) as Record<string, unknown>;
     // The launch is `runId`; this test's part of it is `resultId`.
-    expect(parsed.runs).toEqual([projectRun()]);
+    // The launch as the server sent it, without its heal decision.
+    const receipt: Record<string, unknown> = { ...projectRun() };
+    delete receipt.autoHeal;
+    expect(parsed.runs).toEqual([receipt]);
     expect(parsed).not.toHaveProperty('accepted');
     expect(parsed).not.toHaveProperty('resultId');
     expect(stdout.join('')).not.toContain('executionId');
@@ -387,7 +385,6 @@ describe('runTestRun / runTestRunAll — autoHeal on the wire', () => {
     profile: 'default' as const,
     output: 'json' as const,
     debug: false,
-    dryRun: false,
     wait: false,
     timeoutSeconds: 60,
   };
@@ -431,46 +428,48 @@ describe('runTestRun / runTestRunAll — autoHeal on the wire', () => {
 });
 
 // ---------------------------------------------------------------------------
-// The server's heal decision comes back with the launch
+// The server decides healing per run; the CLI neither needs nor prints it
 // ---------------------------------------------------------------------------
-describe('runTestRun — the autoHeal echo', () => {
+describe('runTestRun — the server heal decision is not part of the output', () => {
   const baseOpts = {
     profile: 'default' as const,
     output: 'json' as const,
     debug: false,
-    dryRun: false,
     wait: false,
     timeoutSeconds: 60,
     testId: 'test_xyz',
     knownTest: { projectId: 'project_1', type: 'frontend' as const },
   };
 
-  function run(respExtra: Record<string, unknown>) {
+  async function run(respExtra: Record<string, unknown>) {
     const { credentialsPath } = makeCreds();
+    const stdout: string[] = [];
     const stderr: string[] = [];
     const fetchImpl = makeFetch(url =>
       url.includes('/runs')
         ? { body: { ...projectRun(), ...respExtra } }
         : { status: 404, body: {} },
     );
-    return runTestRun(baseOpts, {
+    await runTestRun(baseOpts, {
       credentialsPath,
       fetchImpl,
-      stdout: () => undefined,
+      stdout: line => stdout.push(line),
       stderr: line => stderr.push(line),
       sleep: instantSleep,
-    }).then(() => stderr.join('\n'));
+    });
+    return { stdout: stdout.join('\n'), stderr: stderr.join('\n') };
   }
 
-  // An older backend: the field never comes back at all. The remedy is a
-  // different one (upgrade the endpoint), so the message says so.
-  it('rejects a project launch response missing its required autoHeal decision', async () => {
-    await expect(run({ autoHeal: undefined })).rejects.toMatchObject({ code: 'INTERNAL' });
+  it('accepts a launch response that carries no heal decision', async () => {
+    const { stdout } = await run({ autoHeal: undefined });
+    expect(JSON.parse(stdout)).toMatchObject({ runs: [{ runId: expect.any(String) }] });
   });
 
-  it('says nothing about healing, whatever the server decided', async () => {
-    expect(await run({ autoHeal: true })).not.toContain('auto-heal');
-    expect(await run({ autoHeal: false })).not.toContain('auto-heal');
+  it.each([true, false])('prints no autoHeal key when the server sends %s', async autoHeal => {
+    const { stdout, stderr } = await run({ autoHeal });
+    expect(JSON.parse(stdout).runs).toHaveLength(1);
+    expect(stdout).not.toContain('autoHeal');
+    expect(stderr).not.toContain('auto-heal');
   });
 });
 
@@ -666,7 +665,6 @@ describe('runTestRun — error scenarios', () => {
         profile: 'default',
         output: 'json',
         debug: false,
-        dryRun: false,
         testId: 'test_xyz',
         wait: false,
         timeoutSeconds: 60,
@@ -686,7 +684,6 @@ describe('runTestRun — error scenarios', () => {
         profile: 'default',
         output: 'json',
         debug: false,
-        dryRun: false,
         testId: 'test_xyz',
         wait: false,
         timeoutSeconds: 60,
@@ -705,7 +702,6 @@ describe('runTestRun — error scenarios', () => {
         profile: 'default',
         output: 'json',
         debug: false,
-        dryRun: false,
         testId: 'test_xyz',
         wait: false,
         timeoutSeconds: 60,
@@ -715,59 +711,6 @@ describe('runTestRun — error scenarios', () => {
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).code).toBe('VALIDATION_ERROR');
     expect((err as ApiError).exitCode).toBe(5);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// runTestRun — dry-run path
-// ---------------------------------------------------------------------------
-
-describe('runTestRun — dry-run', () => {
-  it('keeps credentialless previews offline and prints the strict project descriptor', async () => {
-    const stdout: string[] = [];
-    const fetchImpl = vi.fn(async () => {
-      throw new Error('must remain offline');
-    });
-    await runTestRun(
-      { ...heldRunOptions, dryRun: true, wait: false },
-      {
-        credentialsPath: join(mkdtempSync(join(tmpdir(), 'run-dry-no-creds-')), 'missing'),
-        env: {},
-        fetchImpl,
-        stdout: line => stdout.push(line),
-        stderr: () => {},
-      },
-    );
-    expect(fetchImpl).not.toHaveBeenCalled();
-    expect(JSON.parse(stdout.join(''))).toMatchObject({
-      dryRun: true,
-      requests: [
-        {
-          method: 'POST',
-          path: '/api/cli/v1/projects/%3Cproject-id%3E/runs',
-          body: { testIds: ['test_xyz'], maxConcurrency: 5 },
-        },
-      ],
-    });
-  });
-  it('describes whole-run polling when --wait is requested', async () => {
-    const h = projectHarness();
-    await runTestRun({ ...heldRunOptions, dryRun: true }, h.deps);
-    expect(JSON.parse(h.stdout.join(''))).toMatchObject({
-      dryRun: true,
-      thenPoll: '/api/cli/v1/results?run=<run-id>&status=passed,failed,running,blocked,cancelled',
-    });
-    expect(h.calls.every(call => call.method === 'GET')).toBe(true);
-  });
-  it('does not invent dispatched execution or result IDs', async () => {
-    const h = projectHarness();
-    await runTestRun({ ...heldRunOptions, dryRun: true, wait: false }, h.deps);
-    const output = JSON.parse(h.stdout.join(''));
-    expect(output.runId).toBeUndefined();
-    expect(output.resultId).toBeUndefined();
-    expect(output.requests).toHaveLength(1);
-    expect(output).toMatchObject({ runs: [], results: [] });
-    expect(output).not.toHaveProperty('summary');
   });
 });
 
@@ -1105,7 +1048,6 @@ describe('runTestRun — CONFLICT held-run verification (codex round-1 finding-3
       {
         ...heldRunOptions,
         environment: name,
-        skipPreflight: true,
       },
       h.deps,
     );
@@ -1237,26 +1179,23 @@ describe('runTestRun — backend runs resolve from their own execution listing',
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// Fix 3 — run idempotency-key emitted under --verbose (was --debug only)
+// No idempotency key is sent or printed, in any output mode
 // ---------------------------------------------------------------------------
 
 describe('run request metadata diagnostics', () => {
   it.each([
     ['text', false, false],
-    ['text', true, true],
-    ['json', false, true],
+    ['text', true, false],
+    ['text', false, true],
+    ['json', false, false],
   ] as const)(
-    'idempotency key is visible for output=%s verbose=%s',
-    async (output, verbose, visible) => {
+    'no idempotency key is sent or printed for output=%s verbose=%s debug=%s',
+    async (output, verbose, debug) => {
       const h = projectHarness();
-      await runTestRun(
-        { ...heldRunOptions, wait: false, output, verbose, idempotencyKey: 'stable-key' },
-        h.deps,
-      );
-      expect(h.stderr.some(line => line === 'idempotency-key: stable-key')).toBe(visible);
-      expect(h.calls.find(call => call.method === 'POST')?.headers.get('idempotency-key')).toBe(
-        'stable-key',
-      );
+      await runTestRun({ ...heldRunOptions, wait: false, output, verbose, debug }, h.deps);
+      const post = h.calls.find(call => call.method === 'POST')!;
+      expect(post.headers.has('idempotency-key')).toBe(false);
+      expect(h.stderr.join('\n')).not.toMatch(/idempotency/i);
     },
   );
 });

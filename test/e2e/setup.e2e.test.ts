@@ -2,7 +2,7 @@
  * Local e2e tests for `testsprite setup` (the consolidated onboarding command).
  *
  * Uses the real built binary (`dist/index.js`) against a temp directory.
- * No network or real credentials required — tests use --dry-run or paths that
+ * No network or real credentials required — tests use a preloaded fetch or paths that
  * exit before making network calls (--no-agent + expected error).
  *
  * Run via: `npm run test:e2e` (builds first).
@@ -10,31 +10,22 @@
 
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { TARGETS, pathFor } from '../../src/lib/agent-targets.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '../..');
 const BIN_PATH = join(REPO_ROOT, 'dist', 'index.js');
+const FETCH_FIXTURE = join(REPO_ROOT, 'test', 'helpers', 'setup-fetch.mjs');
 
 beforeAll(() => {
   if (!existsSync(BIN_PATH)) {
     throw new Error(`dist/index.js not found — run \`npm run test:e2e\` which builds first.`);
   }
 });
-
-/**
- * `pathFor` returns POSIX-separated paths, but the CLI prints native ones, so a
- * substring match against its output fails on Windows. Use this whenever a
- * `pathFor` result is compared against CLI output; it is a no-op on POSIX.
- * `join` needs no such treatment — it accepts POSIX input on every platform.
- */
-function nativePath(p: string): string {
-  return p.split('/').join(sep);
-}
 
 /**
  * Redirect the child's home directory. `os.homedir()` — which is how the CLI
@@ -67,8 +58,8 @@ interface CliResult {
   stderr: string;
 }
 
-function runCli(args: string[], env?: Record<string, string>): CliResult {
-  const result = spawnSync('node', [BIN_PATH, ...args], {
+function runCli(args: string[], env?: Record<string, string>, nodeArgs: string[] = []): CliResult {
+  const result = spawnSync('node', [...nodeArgs, BIN_PATH, ...args], {
     encoding: 'utf8',
     env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', ...env },
   });
@@ -77,6 +68,15 @@ function runCli(args: string[], env?: Record<string, string>): CliResult {
     stdout: result.stdout ?? '',
     stderr: result.stderr ?? '',
   };
+}
+
+/** A real `setup`, with its key check answered by a preloaded fetch: no socket is opened. */
+function runSetup(args: string[], env: Record<string, string>): CliResult {
+  return runCli(
+    ['setup', ...args],
+    { TESTSPRITE_NO_TELEMETRY: '1', TESTSPRITE_NO_UPDATE_NOTIFIER: '1', ...env },
+    ['--import', pathToFileURL(FETCH_FIXTURE).href],
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -105,23 +105,20 @@ describe('setup --help', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 2. setup --dry-run + --no-agent: zero writes, no network
+// 2. setup --no-agent: credentials only, no skill files
 // ---------------------------------------------------------------------------
 
-describe('setup --dry-run --no-agent', () => {
-  it('exits 0, emits dry-run banner, creates no files', () => {
+describe('setup --no-agent', () => {
+  it('exits 0, writes the credentials and no skill file', () => {
     const tmpDir = freshTmpDir();
     const credsTmpDir = freshTmpDir();
 
-    const result = runCli(
-      ['--dry-run', 'setup', '--api-key', 'sk-user-dry-no-agent', '--no-agent', '--dir', tmpDir],
-      homeEnv(credsTmpDir),
-    );
+    const result = runSetup(['--api-key', 'sk-user-e2e-no-agent', '--no-agent', '--dir', tmpDir], {
+      ...homeEnv(credsTmpDir),
+    });
 
-    expect(result.status).toBe(0);
-    expect(result.stderr).toContain('[dry-run]');
-    expect(result.stderr).toContain('no writes or network calls');
-
+    expect(result.status, result.stderr).toBe(0);
+    expect(existsSync(join(credsTmpDir, '.testsprite', 'credentials'))).toBe(true);
     for (const spec of Object.values(TARGETS)) {
       const absPath = join(tmpDir, spec.path);
       expect(existsSync(absPath), `unexpected file: ${absPath}`).toBe(false);
@@ -130,40 +127,40 @@ describe('setup --dry-run --no-agent', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 3. setup --dry-run with default claude agent: shows would-write for both skills
+// 3. setup with the claude agent: writes both skills
 // ---------------------------------------------------------------------------
 
-describe('setup --dry-run (with agent)', () => {
-  it('exits 0, shows would-write preview for both claude skill files, no files created', () => {
+describe('setup (with agent)', () => {
+  it('exits 0 and writes both claude skill files into --dir', () => {
     const tmpDir = freshTmpDir();
     const credsTmpDir = freshTmpDir();
 
-    const result = runCli(
-      [
-        '--dry-run',
-        'setup',
-        '--api-key',
-        'sk-user-dry-with-agent',
-        '--agent',
-        'claude',
-        '--dir',
-        tmpDir,
-      ],
+    const result = runSetup(
+      ['--api-key', 'sk-user-e2e-with-agent', '--agent', 'claude', '--dir', tmpDir],
       homeEnv(credsTmpDir),
     );
 
-    expect(result.status).toBe(0);
-    expect(result.stderr).toContain('[dry-run]');
+    expect(result.status, result.stderr).toBe(0);
+    expect(existsSync(join(tmpDir, pathFor('claude', 'testsprite-verify')))).toBe(true);
+    expect(existsSync(join(tmpDir, pathFor('claude', 'testsprite-onboard')))).toBe(true);
+  });
 
-    // Both skill paths must appear in the dry-run preview
-    const verifyPath = pathFor('claude', 'testsprite-verify');
-    const onboardPath = pathFor('claude', 'testsprite-onboard');
-    expect(result.stderr, 'verify path in dry-run preview').toContain(nativePath(verifyPath));
-    expect(result.stderr, 'onboard path in dry-run preview').toContain(nativePath(onboardPath));
+  it('has no --dry-run: an unknown option that writes no credentials and no skill files', () => {
+    const tmpDir = freshTmpDir();
+    const credsTmpDir = freshTmpDir();
 
-    // No files written under dry-run
-    expect(existsSync(join(tmpDir, verifyPath))).toBe(false);
-    expect(existsSync(join(tmpDir, onboardPath))).toBe(false);
+    const result = runSetup(
+      ['--api-key', 'sk-user-e2e-dry', '--dir', tmpDir, '--dry-run'],
+      homeEnv(credsTmpDir),
+    );
+
+    expect(result.status).toBe(5);
+    expect(result.stderr).toContain("unknown option '--dry-run'");
+    expect(result.stderr).toContain('`setup --dry-run` was removed in 0.19.0');
+    expect(result.stderr).toContain('testsprite project env delete');
+    expect(result.stderr).not.toContain('skills install');
+    expect(existsSync(join(credsTmpDir, '.testsprite', 'credentials'))).toBe(false);
+    expect(existsSync(join(tmpDir, pathFor('claude', 'testsprite-verify')))).toBe(false);
   });
 });
 
@@ -219,22 +216,12 @@ describe('matrix coverage guard', () => {
 // ---------------------------------------------------------------------------
 
 describe('setup --agent <t> --no-agent conflict warn fires through real binary', () => {
-  it('--dry-run --agent cursor --no-agent emits [warn] about conflict on stderr', () => {
+  it('--agent cursor --no-agent emits [warn] about conflict on stderr', () => {
     const tmpDir = freshTmpDir();
     const credsTmpDir = freshTmpDir();
 
-    const result = runCli(
-      [
-        '--dry-run',
-        'setup',
-        '--api-key',
-        'sk-user-conflict-e2e',
-        '--agent',
-        'cursor',
-        '--no-agent',
-        '--dir',
-        tmpDir,
-      ],
+    const result = runSetup(
+      ['--api-key', 'sk-user-conflict-e2e', '--agent', 'cursor', '--no-agent', '--dir', tmpDir],
       homeEnv(credsTmpDir),
     );
 

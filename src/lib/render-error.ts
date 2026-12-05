@@ -79,13 +79,12 @@ export function buildInterruptEnvelope(err: InterruptError): InterruptEnvelope {
 /**
  * Global flags that belong before the subcommand, not after it.
  *
- * `boolean` flags (--dry-run, --debug, --verbose) take no value; emit
+ * `boolean` flags (--debug, --verbose) take no value; emit
  * example without a placeholder. `value` flags (--output, --profile,
  * --endpoint-url, --request-timeout) take a single argument; emit example
  * with `<value>`.
  */
 const GLOBAL_FLAG_ARITY: Record<string, 'boolean' | 'value'> = {
-  'dry-run': 'boolean',
   output: 'value',
   profile: 'value',
   'endpoint-url': 'value',

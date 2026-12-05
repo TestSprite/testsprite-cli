@@ -8,9 +8,8 @@
  * "No tests."
  *
  * Text mode only at every call site: a JSON caller already holds the project
- * id, and stdout and the JSON error envelope must stay unchanged. Never under
- * --dry-run (the id there is the canned sample). Printing a hint runs and
- * charges nothing.
+ * id, and stdout and the JSON error envelope must stay unchanged. Printing a
+ * hint runs and charges nothing.
  *
  * Zero requests: each call site branches only on what it already knows.
  * `project create` knows the type; a project run on a local environment knows
@@ -35,24 +34,22 @@ export type LocalHint = {
  * mode): a new project has no environment and no tests, so it names both
  * steps. A web app may be on this machine rather than deployed, so a frontend
  * project is shown the local environment too; an API runs from the cloud only.
+ * No command names the project: `project create` made it the one this folder
+ * works on, so each of them finds it there.
  */
-export function firstSuiteNextSteps(wireProjectId: string, type: string): string {
-  const projectId = terminalSafeLine(wireProjectId);
+export function firstSuiteNextSteps(type: string): string {
   const env =
     type === 'backend'
-      ? `testsprite project env create ${projectId} --name default --url https://api.example.com`
-      : `testsprite project env create ${projectId} --name default --url https://app.example.com`;
-  const plan =
-    type === 'backend'
-      ? `testsprite plan --project ${projectId} --file <api-spec.yaml>`
-      : `testsprite plan --project ${projectId}`;
+      ? 'testsprite project env create --name default --url https://api.example.com'
+      : 'testsprite project env create --name default --url https://app.example.com';
+  const plan = type === 'backend' ? 'testsprite plan --file <api-spec.yaml>' : 'testsprite plan';
   return [
     '[hint] Next: give the project an environment, then ask its agent for your first tests and apply them:',
     `         ${env}`,
     ...(type === 'backend'
       ? []
       : [
-          `           (an app on this machine: testsprite project env create ${projectId} --name local --url http://localhost:<port>)`,
+          '           (an app on this machine: testsprite project env create --name local --url http://localhost:<port>)',
         ]),
     `         ${plan}`,
     '         testsprite apply',

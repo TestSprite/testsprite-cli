@@ -206,16 +206,16 @@ const evidenceFiles = (count: number): string => `${count} evidence file${count 
 
 /**
  * What a download wrote to its directory, one file a line, then each file it
- * could not download with the reason. `preview` is a dry run's plan. It counts
+ * could not download with the reason. It counts
  * evidence files, result.json apart, as the error for a partial download does.
  */
-export function renderEvidence(evidence: WrittenEvidence, preview = false): string {
+export function renderEvidence(evidence: WrittenEvidence): string {
   const { dir, written, failed } = evidence;
   const got = written.filter(file => file !== RESULT_FILE).length;
   const count =
     failed.length === 0 ? evidenceFiles(got) : `${got} of ${evidenceFiles(got + failed.length)}`;
   return [
-    `${preview ? 'Would write' : 'Wrote'} ${count}, and ${RESULT_FILE}, to ${dir}`,
+    `Wrote ${count}, and ${RESULT_FILE}, to ${dir}`,
     ...written.map(file => `  ${terminalSafeLine(file)}`),
     ...(failed.length > 0
       ? [

@@ -45,6 +45,12 @@ interface Call {
   body: unknown;
 }
 
+/** The app is up: the check that something listens on the port connects at once. */
+const LISTENING = {
+  connect: async () => {},
+  resolveCandidates: async (host: string, port: number) => [{ host, port }],
+};
+
 function makeCreds(apiKey = 'sk-user-test'): { credentialsPath: string } {
   const dir = mkdtempSync(join(tmpdir(), 'cli-dev747-'));
   const credentialsPath = join(dir, 'credentials');
@@ -357,7 +363,6 @@ describe('run on a local environment — before anything is minted or charged', 
           testId: 'test_xyz',
           wait: true,
           timeoutSeconds: 30,
-          skipPreflight: true,
         },
         {
           ...makeCreds(),
@@ -368,6 +373,7 @@ describe('run on a local environment — before anything is minted or charged', 
           stderr: line => lines.push(line),
           stdout: () => {},
           sleep: async () => {},
+          localPortProbeDeps: LISTENING,
           createTunnelClient: fakeTunnel().factory,
         },
       );
@@ -408,7 +414,6 @@ describe('run on a local environment — signal-safe lifecycle', () => {
           testId: 'test_xyz',
           wait: true,
           timeoutSeconds: 30,
-          skipPreflight: true,
         },
         {
           ...makeCreds(),
@@ -458,6 +463,7 @@ describe('run on a local environment — signal-safe lifecycle', () => {
           stdout: () => {},
           sleep: async () => {},
           shutdown,
+          localPortProbeDeps: LISTENING,
           createTunnelClient: options => ({
             start: async () => {
               phases.push({
@@ -500,7 +506,6 @@ describe('run on a local environment — signal-safe lifecycle', () => {
           debug: false,
           testId: 'test_xyz',
           tunnelClientId: 'adopted-client-id',
-          skipPreflight: true,
           wait: true,
           // Direct-call fixture: keeps resolveWaitRequestTimeoutMs at its
           // 1-second floor so fake time can prove the TOTAL request budget.
@@ -519,7 +524,8 @@ describe('run on a local environment — signal-safe lifecycle', () => {
                 !call.url.includes('/cancel')
               ) {
                 shutdown.interrupt('SIGINT');
-                return apiErrorResponse(503, 'UNAVAILABLE', 'trigger unavailable');
+                // A launch is replayed only when refused, so the chain is 429s.
+                return apiErrorResponse(429, 'RATE_LIMITED', 'slow down');
               }
               return undefined;
             },
@@ -527,6 +533,7 @@ describe('run on a local environment — signal-safe lifecycle', () => {
           stdout: () => {},
           stderr: () => {},
           shutdown,
+          localPortProbeDeps: LISTENING,
         },
       );
       const outcome = pending.catch((err: unknown) => err);
@@ -570,7 +577,6 @@ describe('run on a local environment — happy path', () => {
           testId: 'test_xyz',
           wait: true,
           timeoutSeconds: 30,
-          skipPreflight: true,
         },
         {
           ...makeCreds(),
@@ -578,6 +584,7 @@ describe('run on a local environment — happy path', () => {
           stderr: line => events.push(line),
           stdout: () => {},
           sleep: async () => {},
+          localPortProbeDeps: LISTENING,
           createTunnelClient: () => {
             events.push('factory');
             return {
@@ -610,7 +617,6 @@ describe('run on a local environment — happy path', () => {
         testId: 'test_xyz',
         wait: true,
         timeoutSeconds: 30,
-        skipPreflight: true,
       },
       {
         ...makeCreds(),
@@ -618,6 +624,7 @@ describe('run on a local environment — happy path', () => {
         stderr: () => {},
         stdout: () => {},
         sleep: async () => {},
+        localPortProbeDeps: LISTENING,
         createTunnelClient: fakeTunnel().factory,
       },
     );
@@ -634,7 +641,6 @@ describe('run on a local environment — happy path', () => {
           testId: 'test_xyz',
           wait: true,
           timeoutSeconds: 30,
-          skipPreflight: true,
         },
         {
           ...makeCreds(),
@@ -649,6 +655,7 @@ describe('run on a local environment — happy path', () => {
           stderr: () => {},
           stdout: () => {},
           sleep: async () => {},
+          localPortProbeDeps: LISTENING,
           createTunnelClient: fakeTunnel().factory,
         },
       ),
@@ -670,7 +677,6 @@ describe('run on a local environment — happy path', () => {
         testId: 'test_xyz',
         wait: true,
         timeoutSeconds: 30,
-        skipPreflight: true,
       },
       {
         ...makeCreds(),
@@ -678,6 +684,7 @@ describe('run on a local environment — happy path', () => {
         stderr: () => {},
         stdout: () => {},
         sleep: async () => {},
+        localPortProbeDeps: LISTENING,
         createTunnelClient: tunnel.factory,
       },
     );
@@ -709,7 +716,6 @@ describe('run on a local environment — happy path', () => {
         testId: 'test_xyz',
         wait: true,
         timeoutSeconds: 30,
-        skipPreflight: true,
       },
       {
         ...makeCreds(),
@@ -717,6 +723,7 @@ describe('run on a local environment — happy path', () => {
         stderr: () => {},
         stdout: () => {},
         sleep: async () => {},
+        localPortProbeDeps: LISTENING,
         createTunnelClient: fakeTunnel().factory,
       },
     );
@@ -736,7 +743,6 @@ describe('run on a local environment — happy path', () => {
         testId: 'test_xyz',
         wait: true,
         timeoutSeconds: 30,
-        skipPreflight: true,
       },
       {
         ...makeCreds(),
@@ -744,6 +750,7 @@ describe('run on a local environment — happy path', () => {
         stderr: line => lines.push(line),
         stdout: line => lines.push(line),
         sleep: async () => {},
+        localPortProbeDeps: LISTENING,
         createTunnelClient: fakeTunnel().factory,
       },
     );
@@ -764,7 +771,6 @@ describe('run on a local environment — happy path', () => {
         tunnelClientId: 'adopted-client-id',
         wait: true,
         timeoutSeconds: 30,
-        skipPreflight: true,
       },
       {
         ...makeCreds(),
@@ -772,6 +778,7 @@ describe('run on a local environment — happy path', () => {
         stderr: () => {},
         stdout: () => {},
         sleep: async () => {},
+        localPortProbeDeps: LISTENING,
         createTunnelClient: tunnel.factory,
       },
     );
@@ -815,7 +822,6 @@ describe('run on a local environment — teardown', () => {
         testId: 'test_xyz',
         wait: true,
         timeoutSeconds: 30,
-        skipPreflight: true,
       },
       {
         ...makeCreds(),
@@ -823,6 +829,7 @@ describe('run on a local environment — teardown', () => {
         stdout: () => {},
         stderr: () => {},
         sleep: async () => {},
+        localPortProbeDeps: LISTENING,
         createTunnelClient: fakeTunnel().factory,
       },
     );
@@ -843,7 +850,6 @@ describe('run on a local environment — teardown', () => {
           testId: 'test_xyz',
           wait: true,
           timeoutSeconds: 30,
-          skipPreflight: true,
         },
         {
           ...makeCreds(),
@@ -855,6 +861,7 @@ describe('run on a local environment — teardown', () => {
           stderr: () => {},
           stdout: () => {},
           sleep: async () => {},
+          localPortProbeDeps: LISTENING,
           createTunnelClient: fakeTunnel().factory,
         },
       ),
@@ -907,7 +914,6 @@ describe('run on a local environment — teardown', () => {
           testId: 'test_xyz',
           wait: true,
           timeoutSeconds: 30,
-          skipPreflight: true,
         },
         {
           ...makeCreds(),
@@ -915,6 +921,7 @@ describe('run on a local environment — teardown', () => {
           stderr: () => {},
           stdout: () => {},
           sleep: async () => {},
+          localPortProbeDeps: LISTENING,
           createTunnelClient: fakeTunnel().factory,
         },
       ),
@@ -936,7 +943,6 @@ describe('run on a local environment — teardown', () => {
           testId: 'test_xyz',
           wait: true,
           timeoutSeconds: 30,
-          skipPreflight: true,
         },
         {
           ...makeCreds(),
@@ -952,6 +958,7 @@ describe('run on a local environment — teardown', () => {
           stdout: () => {},
           sleep: async () => {},
           shutdown,
+          localPortProbeDeps: LISTENING,
           createTunnelClient: fakeTunnel().factory,
         },
       ),
@@ -965,11 +972,6 @@ describe('run on a local environment — teardown', () => {
 // ---------------------------------------------------------------------------
 
 describe('run on a local environment — detaching from a tunnel run tells the truth', () => {
-  const optOutConsequence =
-    'Passing --no-cancel-on-interrupt keeps the run going in the cloud, and it is still billed. ' +
-    'The tunnel is closed, so steps that still need your machine will fail; the run can still ' +
-    'pass if it no longer needs to load anything from your machine.';
-
   async function interruptRun(
     overrides: Partial<Parameters<typeof runTestRun>[0]> = {},
     signal: 'SIGINT' | 'SIGTERM' = 'SIGINT',
@@ -989,7 +991,6 @@ describe('run on a local environment — detaching from a tunnel run tells the t
           testId: 'test_xyz',
           wait: true,
           timeoutSeconds: 30,
-          skipPreflight: true,
           ...overrides,
         },
         {
@@ -1006,6 +1007,7 @@ describe('run on a local environment — detaching from a tunnel run tells the t
           stdout: line => lines.push(line),
           sleep: async () => {},
           shutdown,
+          localPortProbeDeps: LISTENING,
           createTunnelClient: fakeTunnel().factory,
         },
       );
@@ -1037,8 +1039,9 @@ describe('run on a local environment — detaching from a tunnel run tells the t
         'closes with ' +
         'this process, so it was cancelled (exit 130). The run may already have been billed; a ' +
         "cancelled run's verdict is discarded. Start a new run with: testsprite run " +
-        `test_xyz. ${optOutConsequence}`,
+        'test_xyz.',
     );
+    expect(text).not.toContain('--no-cancel-on-interrupt');
     expect(text).not.toMatch(/guaranteed failure|no further credits are spent/i);
     const tunnelDetach = (
       thrown as InterruptError & {
@@ -1059,7 +1062,7 @@ describe('run on a local environment — detaching from a tunnel run tells the t
     expect(tunnelDetach?.nextAction).toBe(
       'Run exec_abc was cancelled after SIGINT (exit 130) and its tunnel was closed. The run ' +
         "may already have been billed; a cancelled run's verdict is discarded. Start a new " +
-        `run with: testsprite run test_xyz. ${optOutConsequence}`,
+        'run with: testsprite run test_xyz.',
     );
   });
 
@@ -1076,7 +1079,6 @@ describe('run on a local environment — detaching from a tunnel run tells the t
       { cancel: 'cancelled', label: 'cancelled' },
       { cancel: 'already-terminal', label: 'already-terminal' },
       { cancel: 'failed', label: 'cancel-failed' },
-      { cancel: 'skipped', label: 'not-attempted' },
     ];
 
     it.each(reasons.flatMap(reason => outcomes.map(outcome => ({ reason, ...outcome }))))(
@@ -1094,14 +1096,12 @@ describe('run on a local environment — detaching from a tunnel run tells the t
 
         expect(message).not.toMatch(/guaranteed|Ctrl-C/i);
         expect(message).toContain('testsprite run test_matrix');
-        if (cancel === 'cancelled') {
-          expect(message).toContain(optOutConsequence);
-        }
+        expect(message).not.toContain('--no-cancel-on-interrupt');
         // The run is named by its launch, and so is every command; the result
         // id never stands in for it.
         expect(message).toMatch(/[Rr]un run_matrix/);
         expect(message).not.toContain('result_matrix');
-        if (cancel === 'failed' || cancel === 'skipped') {
+        if (cancel === 'failed') {
           expect(message).toContain('testsprite run cancel run_matrix');
         }
 
@@ -1150,11 +1150,9 @@ describe('run on a local environment — detaching from a tunnel run tells the t
 
       expect(nextAction).not.toMatch(/guaranteed|Ctrl-C/i);
       expect(nextAction).toContain('testsprite run test_matrix');
-      if (cancel === 'cancelled') {
-        expect(nextAction).toContain(optOutConsequence);
-      }
+      expect(nextAction).not.toContain('--no-cancel-on-interrupt');
       expect(nextAction).not.toContain('result_matrix');
-      if (cancel === 'failed' || cancel === 'skipped') {
+      if (cancel === 'failed') {
         expect(nextAction).toContain(
           'after stopping run run_matrix with: testsprite run cancel run_matrix',
         );
@@ -1166,7 +1164,7 @@ describe('run on a local environment — detaching from a tunnel run tells the t
       );
       expect(older).not.toMatch(/test (wait|cancel) result_matrix/);
       expect(older).not.toMatch(/[Rr]un result_matrix/);
-      if (cancel === 'failed' || cancel === 'skipped') {
+      if (cancel === 'failed') {
         expect(older).toContain('after stopping result result_matrix');
       }
     });
@@ -1198,7 +1196,6 @@ describe('run on a local environment — every poll exit settles the charged run
           testId: 'test_xyz',
           wait: true,
           timeoutSeconds: options.timeoutSeconds ?? 30,
-          skipPreflight: true,
         },
         {
           ...makeCreds(),
@@ -1210,6 +1207,7 @@ describe('run on a local environment — every poll exit settles the charged run
           stdout: line => stdout.push(line),
           stderr: line => stderr.push(line),
           ...(options.usesTimerSleep === true ? {} : { sleep: async () => {} }),
+          localPortProbeDeps: LISTENING,
           createTunnelClient: fakeTunnel().factory,
         },
       );
@@ -1311,7 +1309,6 @@ describe('run on a local environment — every poll exit settles the charged run
           testId: 'test_xyz',
           wait: true,
           timeoutSeconds: 30,
-          skipPreflight: true,
         },
         {
           ...makeCreds(),
@@ -1357,6 +1354,7 @@ describe('run on a local environment — every poll exit settles the charged run
           stderr: () => {},
           sleep: async () => {},
           shutdown,
+          localPortProbeDeps: LISTENING,
           createTunnelClient: fakeTunnel().factory,
         },
       );
@@ -1387,7 +1385,6 @@ describe('run on a local environment — every poll exit settles the charged run
           testId: 'test_xyz',
           wait: true,
           timeoutSeconds: 30,
-          skipPreflight: true,
         },
         {
           ...makeCreds(),
@@ -1421,6 +1418,7 @@ describe('run on a local environment — every poll exit settles the charged run
           stderr: () => {},
           sleep: async () => {},
           shutdown,
+          localPortProbeDeps: LISTENING,
           createTunnelClient: fakeTunnel().factory,
         },
       ).catch((error: unknown) => error);
@@ -1463,7 +1461,6 @@ describe('run on a local environment — the tunnel dying mid-run', () => {
         testId: 'test_xyz',
         wait: true,
         timeoutSeconds: 30,
-        skipPreflight: true,
       },
       {
         ...makeCreds(),
@@ -1478,6 +1475,7 @@ describe('run on a local environment — the tunnel dying mid-run', () => {
         stderr: () => {},
         stdout: () => {},
         sleep: async () => {},
+        localPortProbeDeps: LISTENING,
         createTunnelClient: tunnel.factory,
       },
     );
@@ -1507,7 +1505,6 @@ describe('run on a local environment — the tunnel dying mid-run', () => {
           testId: 'test_xyz',
           wait: true,
           timeoutSeconds: 600,
-          skipPreflight: true,
         },
         {
           ...makeCreds(),
@@ -1528,6 +1525,7 @@ describe('run on a local environment — the tunnel dying mid-run', () => {
           stderr: line => lines.push(line),
           stdout: line => lines.push(line),
           sleep: async () => {},
+          localPortProbeDeps: LISTENING,
           createTunnelClient: tunnel.factory,
         },
       );
@@ -1579,7 +1577,6 @@ describe('run on a local environment — the tunnel dying mid-run', () => {
           testId: 'test_xyz',
           wait: true,
           timeoutSeconds: 600,
-          skipPreflight: true,
         },
         {
           ...makeCreds(),
@@ -1604,6 +1601,7 @@ describe('run on a local environment — the tunnel dying mid-run', () => {
           stderr: line => lines.push(line),
           stdout: line => lines.push(line),
           sleep: async () => {},
+          localPortProbeDeps: LISTENING,
           createTunnelClient: options => {
             passedClientOptions = options;
             const client = new TunnelClient({
@@ -1653,7 +1651,6 @@ type LivenessReply =
 
 interface LivenessScenarioOptions {
   adopted?: boolean;
-  cancelOnInterrupt?: boolean;
   cancelReply?: 'cancelled' | 'already-terminal';
   livenessReplies: LivenessReply[];
   runTicks: Array<{
@@ -1785,8 +1782,6 @@ async function runLivenessScenario(options: LivenessScenarioOptions): Promise<{
         ...(options.adopted === false ? {} : { tunnelClientId: 'adopted-client-id' }),
         wait: true,
         timeoutSeconds: 600,
-        skipPreflight: true,
-        cancelOnInterrupt: options.cancelOnInterrupt,
       },
       {
         ...makeCreds(),
@@ -1795,6 +1790,7 @@ async function runLivenessScenario(options: LivenessScenarioOptions): Promise<{
         stdout: () => {},
         sleep: async () => {},
         shutdown,
+        localPortProbeDeps: LISTENING,
         createTunnelClient: fakeTunnel().factory,
       },
     );
@@ -1884,24 +1880,6 @@ describe('run on a local environment — borrowed-tunnel liveness', () => {
       observed.calls.some(call => call.method === 'DELETE' && call.url.includes('/tunnel/')),
     ).toBe(false);
     expect(observed.shutdownArmed).toBe(false);
-  }, 5_000);
-
-  it('skips owner-gone cancellation when --no-cancel-on-interrupt is set', async () => {
-    vi.useFakeTimers();
-    const pending = runLivenessScenario({
-      cancelOnInterrupt: false,
-      livenessReplies: [{ kind: 'status', value: 'offline' }],
-      runTicks: [{ elapsedMs: 0, status: 'running', runStatus: 'running' }],
-    });
-    await vi.advanceTimersByTimeAsync(5_000);
-    const observed = await pending;
-
-    expect(observed.error).toMatchObject({ code: 'UNAVAILABLE', exitCode: 10 });
-    expect(observed.calls.some(call => call.url.endsWith('/runs/exec_abc/cancel'))).toBe(false);
-    expect(observed.stderr).toContain(
-      'Run exec_abc cancellation was skipped because --no-cancel-on-interrupt was passed.',
-    );
-    expect(observed.stderr).toContain('testsprite run wait exec_abc');
   }, 5_000);
 
   it.each([
@@ -2005,38 +1983,6 @@ describe('run on a local environment — borrowed-tunnel liveness', () => {
   }, 5_000);
 });
 
-// ---------------------------------------------------------------------------
-// Dry run
-// ---------------------------------------------------------------------------
-
-describe('run on a local environment — dry run', () => {
-  it('only reads, and never mints nor constructs a tunnel client', async () => {
-    const calls: Call[] = [];
-    const tunnel = fakeTunnel();
-    await runTestRun(
-      {
-        profile: 'default',
-        output: 'json',
-        debug: false,
-        dryRun: true,
-        testId: 'test_xyz',
-        wait: true,
-        timeoutSeconds: 30,
-      },
-      {
-        ...makeCreds(),
-        fetchImpl: makeRecordingFetch({ calls, targetUrl: 'http://127.0.0.1:5173' }),
-        stderr: () => {},
-        stdout: () => {},
-        sleep: async () => {},
-        createTunnelClient: tunnel.factory,
-      },
-    );
-    expect(calls.map(call => call.method)).toEqual(calls.map(() => 'GET'));
-    expect(tunnel.calls.start).toBe(0);
-  });
-});
-
 describe('run timeout defaults', () => {
   it.each([
     { name: 'owned local default', args: [], seconds: 1200, local: true },
@@ -2070,12 +2016,13 @@ describe('run timeout defaults', () => {
       }),
       stdout: line => stdout.push(line),
       stderr: line => stderr.push(line),
+      localPortProbeDeps: LISTENING,
       createTunnelClient: fakeTunnel().factory,
       shutdown: new ShutdownController(),
     }).option('--output <mode>');
     let settled = false;
     const pending = command
-      .parseAsync(['test_xyz', '--skip-preflight', '--output', 'json', ...args], {
+      .parseAsync(['test_xyz', '--output', 'json', ...args], {
         from: 'user',
       })
       .catch((err: unknown) => err)
@@ -2127,7 +2074,6 @@ describe('run timeout defaults', () => {
           testId: 'test_xyz',
           wait: true,
           timeoutSeconds: 1,
-          skipPreflight: true,
         },
         {
           ...makeCreds(),
@@ -2138,6 +2084,7 @@ describe('run timeout defaults', () => {
           }),
           stdout: line => stdout.push(line),
           stderr: line => stderr.push(line),
+          localPortProbeDeps: LISTENING,
           createTunnelClient: fakeTunnel().factory,
           shutdown: new ShutdownController(),
         },
@@ -2183,12 +2130,12 @@ describe('local run receipt', () => {
           testId: 'test_xyz',
           wait: true,
           timeoutSeconds: 30,
-          skipPreflight: true,
         },
         {
           ...makeCreds(),
           stdout: line => stdout.push(line),
           stderr: line => stderr.push(line),
+          localPortProbeDeps: LISTENING,
           createTunnelClient: fakeTunnel().factory,
           fetchImpl: makeRecordingFetch({
             calls: [],
@@ -2214,71 +2161,64 @@ describe('local run receipt', () => {
 
 describe('local wait timeout telemetry', () => {
   it.each([
-    { branch: 'cancelled', outcome: 'cancelled', adopted: false, cancel: true },
-    { branch: 'terminal', outcome: 'already_terminal', adopted: false, cancel: true },
-    { branch: 'failed', outcome: 'failed', adopted: false, cancel: true },
-    { branch: 'opt-out', outcome: 'skipped', adopted: false, cancel: false },
-    { branch: 'borrowed', outcome: 'skipped', adopted: true, cancel: true },
-  ])(
-    'reports the actual $branch cancellation outcome',
-    async ({ branch, outcome, adopted, cancel }) => {
-      vi.useFakeTimers();
-      const observed: unknown[] = [];
-      const calls: Call[] = [];
-      const targetUrl = 'http://127.0.0.1:5173';
-      const pending = runTestRun(
-        {
-          profile: 'default',
-          output: 'json',
-          debug: false,
-          testId: 'test_xyz',
-          wait: true,
-          timeoutSeconds: 1,
-          skipPreflight: true,
-          cancelOnInterrupt: cancel,
-          ...(adopted ? { tunnelClientId: 'borrowed-client' } : {}),
-        },
-        {
-          ...makeCreds(),
-          stdout: () => {},
-          stderr: () => {},
-          shutdown: new ShutdownController(),
-          createTunnelClient: fakeTunnel().factory,
-          onWaitTimeout: context => observed.push(context),
-          fetchImpl: makeRecordingFetch({
-            calls,
-            targetUrl,
-            listing: () => localListing(targetUrl, 'running', 'RUNNING'),
-            respond: call => {
-              if (call.method === 'POST' && call.url.endsWith('/cancel')) {
-                if (branch === 'terminal')
-                  return new Response(
-                    JSON.stringify({
-                      runId: 'exec_abc',
-                      alreadyCancelled: false,
-                      alreadyFinished: true,
-                      results: [],
-                    }),
-                  );
-                if (branch === 'failed')
-                  return apiErrorResponse(403, 'AUTH_FORBIDDEN', 'cannot cancel');
-              }
-              if (call.method === 'GET' && call.url.includes('/tunnel/'))
-                return new Response(JSON.stringify({ status: 'online' }));
-              return undefined;
-            },
-          }),
-        },
-      ).catch((err: unknown) => err);
-      await vi.advanceTimersByTimeAsync(2000);
-      expect(await pending).toMatchObject({ exitCode: 7, code: 'UNSUPPORTED' });
-      expect(observed).toEqual([{ reason: 'wait_timeout', cancelOutcome: outcome }]);
-      // One execution cancellation each, including already-finished responses.
-      expect(calls.filter(call => call.url.endsWith('/cancel'))).toHaveLength(
-        adopted || !cancel ? 0 : 1,
-      );
-    },
-  );
+    { branch: 'cancelled', outcome: 'cancelled', adopted: false },
+    { branch: 'terminal', outcome: 'already_terminal', adopted: false },
+    { branch: 'failed', outcome: 'failed', adopted: false },
+    { branch: 'borrowed', outcome: 'skipped', adopted: true },
+  ])('reports the actual $branch cancellation outcome', async ({ branch, outcome, adopted }) => {
+    vi.useFakeTimers();
+    const observed: unknown[] = [];
+    const calls: Call[] = [];
+    const targetUrl = 'http://127.0.0.1:5173';
+    const pending = runTestRun(
+      {
+        profile: 'default',
+        output: 'json',
+        debug: false,
+        testId: 'test_xyz',
+        wait: true,
+        timeoutSeconds: 1,
+        ...(adopted ? { tunnelClientId: 'borrowed-client' } : {}),
+      },
+      {
+        ...makeCreds(),
+        stdout: () => {},
+        stderr: () => {},
+        shutdown: new ShutdownController(),
+        localPortProbeDeps: LISTENING,
+        createTunnelClient: fakeTunnel().factory,
+        onWaitTimeout: context => observed.push(context),
+        fetchImpl: makeRecordingFetch({
+          calls,
+          targetUrl,
+          listing: () => localListing(targetUrl, 'running', 'RUNNING'),
+          respond: call => {
+            if (call.method === 'POST' && call.url.endsWith('/cancel')) {
+              if (branch === 'terminal')
+                return new Response(
+                  JSON.stringify({
+                    runId: 'exec_abc',
+                    alreadyCancelled: false,
+                    alreadyFinished: true,
+                    results: [],
+                  }),
+                );
+              if (branch === 'failed')
+                return apiErrorResponse(403, 'AUTH_FORBIDDEN', 'cannot cancel');
+            }
+            if (call.method === 'GET' && call.url.includes('/tunnel/'))
+              return new Response(JSON.stringify({ status: 'online' }));
+            return undefined;
+          },
+        }),
+      },
+    ).catch((err: unknown) => err);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await pending).toMatchObject({ exitCode: 7, code: 'UNSUPPORTED' });
+    expect(observed).toEqual([{ reason: 'wait_timeout', cancelOutcome: outcome }]);
+    // One execution cancellation each, including already-finished responses.
+    expect(calls.filter(call => call.url.endsWith('/cancel'))).toHaveLength(adopted ? 0 : 1);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -2298,7 +2238,6 @@ describe('run on a local environment — --env', () => {
         wait: true,
         timeoutSeconds: 30,
         environment: 'local-dev',
-        skipPreflight: true,
       },
       {
         ...makeCreds(),
@@ -2313,6 +2252,7 @@ describe('run on a local environment — --env', () => {
         stdout: () => {},
         stderr: line => stderr.push(line),
         sleep: async () => {},
+        localPortProbeDeps: LISTENING,
         createTunnelClient: fakeTunnel().factory,
       },
     );
@@ -2341,7 +2281,6 @@ describe('run on a local environment — --env', () => {
         wait: true,
         timeoutSeconds: 30,
         environment: 'local-dev',
-        skipPreflight: true,
       },
       {
         ...makeCreds(),
@@ -2357,6 +2296,7 @@ describe('run on a local environment — --env', () => {
         stdout: () => {},
         stderr: line => stderr.push(line),
         sleep: async () => {},
+        localPortProbeDeps: LISTENING,
         createTunnelClient: fakeTunnel().factory,
       },
     );
@@ -2390,7 +2330,6 @@ describe('run on a local environment — --env', () => {
           wait: true,
           timeoutSeconds: 30,
           environment: 'local-dev',
-          skipPreflight: true,
         },
         {
           ...makeCreds(),
@@ -2405,6 +2344,7 @@ describe('run on a local environment — --env', () => {
           stdout: () => {},
           stderr: () => {},
           sleep: async () => {},
+          localPortProbeDeps: LISTENING,
           createTunnelClient: fakeTunnel().factory,
         },
       );
@@ -2431,7 +2371,6 @@ describe('run on a local environment — --env', () => {
         testId: 'test_xyz',
         wait: true,
         timeoutSeconds: 30,
-        skipPreflight: true,
       },
       {
         ...makeCreds(),
@@ -2445,6 +2384,7 @@ describe('run on a local environment — --env', () => {
         }),
         stdout: () => {},
         stderr: () => {},
+        localPortProbeDeps: LISTENING,
         createTunnelClient: fakeTunnel().factory,
       },
     ).catch(e => e);
@@ -2464,7 +2404,6 @@ describe('run on a local environment — --env', () => {
         testId: 'test_xyz',
         wait: true,
         timeoutSeconds: 30,
-        skipPreflight: true,
       },
       {
         ...makeCreds(),
@@ -2478,6 +2417,7 @@ describe('run on a local environment — --env', () => {
         }),
         stdout: () => {},
         stderr: () => {},
+        localPortProbeDeps: LISTENING,
         createTunnelClient: fakeTunnel().factory,
       },
     ).catch(e => e);
@@ -2496,7 +2436,6 @@ describe('run on a local environment — --env', () => {
         wait: true,
         timeoutSeconds: 30,
         environment: 'local-dev',
-        skipPreflight: true,
       },
       {
         ...makeCreds(),
@@ -2504,6 +2443,7 @@ describe('run on a local environment — --env', () => {
         stdout: () => {},
         stderr: () => {},
         sleep: async () => {},
+        localPortProbeDeps: LISTENING,
         createTunnelClient: fakeTunnel().factory,
       },
     );
@@ -2525,7 +2465,6 @@ describe('run on a local environment — --env', () => {
         testId: 'test_xyz',
         wait: true,
         timeoutSeconds: 30,
-        skipPreflight: true,
       },
       {
         ...makeCreds(),
@@ -2533,6 +2472,7 @@ describe('run on a local environment — --env', () => {
         stdout: () => {},
         stderr: () => {},
         sleep: async () => {},
+        localPortProbeDeps: LISTENING,
         createTunnelClient: fakeTunnel().factory,
       },
     );
@@ -2558,7 +2498,6 @@ describe('run on a local environment — --env', () => {
         testId: 'test_xyz',
         wait: true,
         timeoutSeconds: 30,
-        skipPreflight: true,
         environment: 'local-dev',
       },
       {
@@ -2567,6 +2506,7 @@ describe('run on a local environment — --env', () => {
         stderr: () => {},
         stdout: () => {},
         sleep: async () => {},
+        localPortProbeDeps: LISTENING,
         createTunnelClient: tunnel.factory,
       },
     );

@@ -231,7 +231,7 @@ export function formatDataPlaneUnreachableMessage(clientMessage?: string): strin
     : (clientMessage ?? "The tunnel's encrypted data connection could not be established.");
   if (parsed?.transport === 'plaintext') {
     return (
-      `${base} Check that the self-hosted tunnel service at ${parsed.address} is running and ` +
+      `${base} Check that the tunnel service at ${parsed.address} is running and ` +
       'that the egress firewall allows a direct connection to that address and port.'
     );
   }
@@ -250,7 +250,7 @@ export function formatDataPlaneUnreachableNextAction(
   const parsed = parseDataPlaneUnreachableMessage(clientMessage);
   if (parsed?.transport === 'plaintext') {
     return (
-      `Check that the self-hosted tunnel service at ${parsed.address} is running and that the ` +
+      `Check that the tunnel service at ${parsed.address} is running and that the ` +
       `egress firewall allows a direct connection to that address and port. Then ${retryAction}.`
     );
   }

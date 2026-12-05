@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { removedCommandPointer, removedOptionPointer } from './removed-commands.js';
+import {
+  removedArgumentPointer,
+  removedCommandPointer,
+  removedOptionPointer,
+} from './removed-commands.js';
 
 const WRITE =
   'tests are written by the project\'s agent: testsprite plan "<what to test>", then testsprite apply';
@@ -71,7 +75,7 @@ describe('removedCommandPointer', () => {
     [
       'test',
       'open',
-      '`test open` was removed in 0.17.0; open the Dashboard: link that testsprite run prints',
+      '`test open` was removed in 0.17.0; open the portalUrl: link that testsprite run prints',
     ],
     [
       'project',
@@ -86,12 +90,12 @@ describe('removedCommandPointer', () => {
     [
       'project',
       'credential',
-      '`project credential` was removed in 0.17.0; use testsprite project env create <project-id> or testsprite project env update <project-id> <name> with --auth and --credential-file',
+      '`project credential` was removed in 0.17.0; use testsprite project env create --project <project-id> or testsprite project env update <name> --project <project-id> with --auth and --credential-file',
     ],
     [
       'project',
       'auto-auth',
-      '`project auto-auth` was removed in 0.17.0; use testsprite project env update <project-id> <name> --auto-auth-file <json>; --auth switches it off',
+      '`project auto-auth` was removed in 0.17.0; use testsprite project env update <name> --project <project-id> --auto-auth-file <json>; --auth switches it off',
     ],
     ['ci', 'doctor', `\`ci doctor\` was removed in 0.17.0; ${NO_CI}`],
     ['ci', 'connect', `\`ci connect\` was removed in 0.17.0; ${NO_CI}`],
@@ -99,7 +103,7 @@ describe('removedCommandPointer', () => {
     ['', 'init', '`init` was removed in 0.17.0; use testsprite setup'],
     ['auth', 'configure', '`auth configure` was removed in 0.17.0; use testsprite setup'],
     ['auth', 'whoami', '`auth whoami` was removed in 0.17.0; use testsprite auth status'],
-    ['auth', 'logout', '`auth logout` was removed in 0.17.0; use testsprite auth remove'],
+    ['auth', 'logout', '`auth logout` was removed in 0.17.0; use testsprite auth remove --confirm'],
   ])('%j %j', (group, name, pointer) => {
     expect(removedCommandPointer(group, name)).toBe(pointer);
     expect(pointer).not.toContain('\n');
@@ -121,9 +125,9 @@ describe('removedCommandPointer', () => {
 
 describe('removedOptionPointer', () => {
   const ENV_CREATE =
-    'set it on an environment: testsprite project env create <project-id> --name default --url <url>, which takes the sign-in flags';
+    'set it on an environment once the project exists: testsprite project env create --name default --url <url> (the folder remembers the project `project create` made), which takes the sign-in flags';
   const ENV_UPDATE =
-    'set it on an environment: testsprite project env update <project-id> <name> with the same flag';
+    'set it on an environment: testsprite project env update <name> --project <project-id> with the same flag';
   const NO_RESULT =
     'a test case carries no result; read its results with testsprite result list --test <test-id> (--limit 1 for the latest)';
 
@@ -153,20 +157,21 @@ describe('removedOptionPointer', () => {
       '--description',
       '`project create --description` was removed in 0.17.0; there is no replacement: a project has no description, so omit it',
     ],
-    ...['--url', '--local', '--username', '--password', '--password-file', '--skip-preflight'].map(
-      option => [
-        'project create',
-        option,
-        `\`project create ${option}\` was removed in 0.17.0; ${ENV_CREATE}`,
-      ],
-    ),
-    ...['--url', '--local', '--username', '--password', '--password-file', '--skip-preflight'].map(
-      option => [
-        'project update',
-        option,
-        `\`project update ${option}\` was removed in 0.17.0; ${ENV_UPDATE}`,
-      ],
-    ),
+    ...['--url', '--local', '--username', '--password', '--password-file'].map(option => [
+      'project create',
+      option,
+      `\`project create ${option}\` was removed in 0.17.0; ${ENV_CREATE}`,
+    ]),
+    ...['--url', '--local', '--username', '--password', '--password-file'].map(option => [
+      'project update',
+      option,
+      `\`project update ${option}\` was removed in 0.17.0; ${ENV_UPDATE}`,
+    ]),
+    ...['project create', 'project update'].map(command => [
+      command,
+      '--skip-preflight',
+      `\`${command} --skip-preflight\` was removed in 0.17.0; there is no replacement: a project takes no address, and saving an environment never depends on its port answering, so drop the option`,
+    ]),
     ...['--status', '--env', '--created-from'].map(option => [
       'test list',
       option,
@@ -174,6 +179,62 @@ describe('removedOptionPointer', () => {
     ]),
   ])('%j %j', (command, option, pointer) => {
     expect(removedOptionPointer(command!, `error: unknown option '${option}'\n`)).toBe(pointer);
+  });
+
+  it.each(['setup', 'project list', 'schedule delete', 'run wait', 'usage', 'skills install'])(
+    '`%s --dry-run`: removed there, with the commands that still preview',
+    command => {
+      const pointer = removedOptionPointer(command, "error: unknown option '--dry-run'\n");
+      expect(pointer).toBe(
+        `\`${command} --dry-run\` was removed in 0.19.0; \`--dry-run\` now previews only ` +
+          'testsprite run, testsprite ci run, testsprite project delete, testsprite testlist delete, ' +
+          'testsprite project env delete',
+      );
+    },
+  );
+
+  it.each([
+    'project create',
+    'project update',
+    'project delete',
+    'project env create',
+    'project env update',
+    'project env delete',
+    'project env set-default',
+    'schedule create',
+    'schedule update',
+    'schedule delete',
+    'testlist create',
+    'testlist update',
+    'testlist delete',
+    'testlist add',
+    'testlist remove',
+    'run',
+    'ci run',
+  ])('`%s --idempotency-key`: removed', command => {
+    const pointer = `\`${command} --idempotency-key\` was removed in 0.19.0; drop the option`;
+    expect(removedOptionPointer(command, "error: unknown option '--idempotency-key'\n")).toBe(
+      pointer,
+    );
+    // Given as `--idempotency-key=<value>`, the value stays out of the line.
+    expect(
+      removedOptionPointer(command, "error: unknown option '--idempotency-key=my-key-123'\n"),
+    ).toBe(pointer);
+  });
+
+  it.each(['project list', 'run wait', 'usage'])(
+    '`%s --idempotency-key`: never took it, so no pointer',
+    command => {
+      expect(
+        removedOptionPointer(command, "error: unknown option '--idempotency-key'\n"),
+      ).toBeUndefined();
+    },
+  );
+
+  it('`--dry-run` before the command: no longer global, so it goes after the command', () => {
+    const pointer = removedOptionPointer('', "error: unknown option '--dry-run'\n");
+    expect(pointer).toContain('is no longer a global option; put it after the command it previews');
+    expect(pointer).toContain('testsprite project delete');
   });
 
   it('reads the option name and never the value given with it', () => {
@@ -199,5 +260,99 @@ describe('removedOptionPointer', () => {
     ['', "error: unknown option '--all'\n"],
   ])('%j %j has no pointer', (command, message) => {
     expect(removedOptionPointer(command, message)).toBeUndefined();
+  });
+});
+
+describe('removedArgumentPointer', () => {
+  const WAYS =
+    'the project is --project <id>, TESTSPRITE_PROJECT_ID, or the one last used in this folder';
+
+  it.each([
+    [
+      'project env list',
+      `\`project env list <project-id>\` was removed in 0.19.0; ${WAYS}: testsprite project env list --project <project-id>`,
+    ],
+    [
+      'project env get',
+      `\`project env get <project-id> <name>\` was removed in 0.19.0; ${WAYS}: testsprite project env get <name> --project <project-id>`,
+    ],
+    [
+      'project env create',
+      `\`project env create <project-id>\` was removed in 0.19.0; ${WAYS}: testsprite project env create --project <project-id>`,
+    ],
+    [
+      'project env update',
+      `\`project env update <project-id> <name>\` was removed in 0.19.0; ${WAYS}: testsprite project env update <name> --project <project-id>`,
+    ],
+    [
+      'project env delete',
+      `\`project env delete <project-id> <name>\` was removed in 0.19.0; ${WAYS}: testsprite project env delete <name> --project <project-id>`,
+    ],
+    [
+      'project env set-default',
+      `\`project env set-default <project-id> <name>\` was removed in 0.19.0; ${WAYS}: testsprite project env set-default <name> --project <project-id>`,
+    ],
+  ])('%j given one argument too many', (command, pointer) => {
+    expect(removedArgumentPointer(command)).toBe(pointer);
+    expect(pointer).not.toContain('\n');
+  });
+
+  it.each(['project env', 'project env bogus', 'project env get extra', 'project get', 'run', ''])(
+    '%j has no pointer',
+    command => {
+      expect(removedArgumentPointer(command)).toBeUndefined();
+    },
+  );
+});
+
+describe('the options removed in 0.19.0', () => {
+  const LOOPBACK =
+    "the address is --url: testsprite project env create --name local --url http://localhost:<port> (127.0.0.1 or [::1] for another loopback host; the app's entry path may follow)";
+  const LOOPBACK_UPDATE = LOOPBACK.replace('create --name local', 'update <name>');
+
+  it.each([
+    [
+      'project env create',
+      '--local',
+      `\`project env create --local\` was removed in 0.19.0; ${LOOPBACK}`,
+    ],
+    [
+      'project env create',
+      '--local-host',
+      `\`project env create --local-host\` was removed in 0.19.0; ${LOOPBACK}`,
+    ],
+    [
+      'project env update',
+      '--local',
+      `\`project env update --local\` was removed in 0.19.0; ${LOOPBACK_UPDATE}`,
+    ],
+    [
+      'project env update',
+      '--local-host',
+      `\`project env update --local-host\` was removed in 0.19.0; ${LOOPBACK_UPDATE}`,
+    ],
+    [
+      'run',
+      '--skip-preflight',
+      '`run --skip-preflight` was removed in 0.19.0; there is no replacement: the check that the app is listening always runs, so start the app first and drop the option',
+    ],
+    ...['project env create', 'project env update'].map(command => [
+      command,
+      '--skip-preflight',
+      `\`${command} --skip-preflight\` was removed in 0.19.0; there is no replacement: an environment is saved whether or not its port answers, with a warning when it does not, so drop the option`,
+    ]),
+    [
+      'ci run',
+      '--skip-preflight',
+      '`ci run --skip-preflight` was removed in 0.19.0; there is no replacement: the check that --target-url answers always runs, so wait until the preview is up (--wait-for-status <name>) and drop the option',
+    ],
+    [
+      'run',
+      '--no-cancel-on-interrupt',
+      '`run --no-cancel-on-interrupt` was removed in 0.19.0; there is no replacement: when a tunnel this command opened closes, the CLI asks the server to cancel the runs still using it and reports the outcome, so drop the option',
+    ],
+  ])('%j %j', (command, option, pointer) => {
+    expect(removedOptionPointer(command, `error: unknown option '${option}'\n`)).toBe(pointer);
+    expect(pointer).not.toContain('\n');
   });
 });

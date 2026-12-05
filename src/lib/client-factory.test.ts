@@ -1,19 +1,14 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
-  DRY_RUN_API_KEY,
-  DRY_RUN_BANNER,
   assertValidApiKeyHeaderValue,
   assertValidEndpointUrl,
-  emitDryRunBanner,
   createHttpClientFactory,
   formatDebug,
-  formatDryRunDebug,
   makeHttpClient,
   parseRequestTimeoutFlag,
-  resetDryRunBannerForTesting,
   resolveRequestTimeoutMs,
 } from './client-factory.js';
 import {
@@ -26,8 +21,8 @@ import { ApiError } from './errors.js';
 import { ShutdownController, globalShutdown } from './interrupt.js';
 
 // Shared "no such credentials file" fixture, reused across every test below
-// that needs a credentialsPath but never actually reads it (dry-run, or an
-// env-supplied API key short-circuits the file read first). A single
+// that needs a credentialsPath but never actually reads it (an env-supplied
+// API key short-circuits the file read first). A single
 // mkdtempSync-created directory, cleaned up once the file's tests finish,
 // keeps the fixture out of a predictable shared /tmp path.
 const NO_CREDS_DIR = mkdtempSync(join(tmpdir(), 'cli-client-factory-no-creds-'));
@@ -36,13 +31,12 @@ afterAll(() => {
   rmSync(NO_CREDS_DIR, { recursive: true, force: true });
 });
 
-describe.each([false, true])('request tracking with dryRun=%s', dryRun => {
-  const opts = { profile: 'default', output: 'json' as const, debug: false, dryRun };
-  const env = dryRun ? {} : { TESTSPRITE_API_KEY: 'sk-user-test' };
+const KEY_ENV = { TESTSPRITE_API_KEY: 'sk-user-test' } as NodeJS.ProcessEnv;
+const okFetch = (async () => new Response('{"ok":true}', { status: 200 })) as typeof fetch;
 
-  afterEach(() => {
-    resetDryRunBannerForTesting();
-  });
+describe('request tracking', () => {
+  const opts = { profile: 'default', output: 'json' as const, debug: false };
+  const env = KEY_ENV;
 
   it('forwards an injected shutdown handle through the client factory', async () => {
     const shutdown = new ShutdownController();
@@ -84,115 +78,15 @@ describe.each([false, true])('request tracking with dryRun=%s', dryRun => {
   });
 });
 
-describe('makeHttpClient — dry-run path', () => {
-  afterEach(() => {
-    resetDryRunBannerForTesting();
-  });
-
-  it('does not emit the banner at construction — only on the first dry-run response', async () => {
-    // Issue #360: the banner used to fire during client construction, so a
-    // command that failed local validation afterwards announced a "sample
-    // response" before the error. It is now lazy: building the client is
-    // silent; the banner prints when the first dry-run response is produced.
-    const stderrLines: string[] = [];
-    const client = makeHttpClient(
-      {
-        profile: 'default',
-        output: 'json',
-        debug: false,
-        dryRun: true,
-      },
-      {
-        env: {} as NodeJS.ProcessEnv,
-        credentialsPath: NO_CREDS_PATH,
-        stderr: line => stderrLines.push(line),
-      },
-    );
-    expect(stderrLines).not.toContain(DRY_RUN_BANNER);
-    await client.get<{ userId: string }>('/me');
-    expect(stderrLines).toContain(DRY_RUN_BANNER);
-  });
-
-  it('wraps an injected fetch so it announces the dry-run the same way', async () => {
-    // Issue #360 scope update: the lazy banner must fire for an injected
-    // test fetch too, not just the default canned fetch.
-    const stderrLines: string[] = [];
-    const injected = async () => new Response('{"ok":true}', { status: 200 });
-    const client = makeHttpClient(
-      {
-        profile: 'default',
-        output: 'json',
-        debug: false,
-        dryRun: true,
-      },
-      {
-        env: {} as NodeJS.ProcessEnv,
-        credentialsPath: NO_CREDS_PATH,
-        fetchImpl: injected as typeof fetch,
-        stderr: line => stderrLines.push(line),
-      },
-    );
-    expect(stderrLines).not.toContain(DRY_RUN_BANNER);
-    expect(await client.get<{ ok: boolean }>('/me')).toEqual({ ok: true });
-    expect(stderrLines.filter(l => l === DRY_RUN_BANNER)).toHaveLength(1);
-  });
-
-  it('does not require a credentials file or env var', async () => {
-    const stderrLines: string[] = [];
-    // Real path would throw AUTH_REQUIRED here; dry-run should succeed.
-    const client = makeHttpClient(
-      {
-        profile: 'default',
-        output: 'json',
-        debug: false,
-        dryRun: true,
-      },
-      {
-        env: {} as NodeJS.ProcessEnv,
-        credentialsPath: NO_CREDS_PATH,
-        stderr: line => stderrLines.push(line),
-      },
-    );
-    const me = await client.get<{ userId: string }>('/me');
-    expect(me.userId).toBeTruthy();
-    expect(stderrLines).toContain(DRY_RUN_BANNER);
-  });
-
-  it('emits the banner once per process even across multiple clients', () => {
-    const lines: string[] = [];
-    const stderr = (line: string) => lines.push(line);
-    emitDryRunBanner(stderr);
-    emitDryRunBanner(stderr);
-    emitDryRunBanner(stderr);
-    expect(lines.filter(l => l === DRY_RUN_BANNER)).toHaveLength(1);
-  });
-
-  it('debug events include mode: "dry-run"', async () => {
-    const stderrLines: string[] = [];
-    const client = makeHttpClient(
-      { profile: 'default', output: 'json', debug: true, dryRun: true },
-      {
-        env: {} as NodeJS.ProcessEnv,
-        credentialsPath: NO_CREDS_PATH,
-        stderr: line => stderrLines.push(line),
-      },
-    );
-    await client.get('/projects');
-    // Format is now: [debug <ISO-TS>] {...}
-    const debug = stderrLines.filter(l => l.startsWith('[debug '));
-    expect(debug.length).toBeGreaterThan(0);
-    for (const line of debug) {
-      expect(line).toContain('"mode":"dry-run"');
-    }
-  });
-
+describe('makeHttpClient — tracing', () => {
   it('debug lines carry an ISO 8601 timestamp (dogfood item 2)', async () => {
     const stderrLines: string[] = [];
     const client = makeHttpClient(
-      { profile: 'default', output: 'json', debug: true, dryRun: true },
+      { profile: 'default', output: 'json', debug: true },
       {
-        env: {} as NodeJS.ProcessEnv,
+        env: KEY_ENV,
         credentialsPath: NO_CREDS_PATH,
+        fetchImpl: okFetch,
         stderr: line => stderrLines.push(line),
       },
     );
@@ -227,57 +121,22 @@ describe('makeHttpClient — dry-run path', () => {
     expect(line).toContain('[REDACTED]');
     // Ordinary fields survive.
     expect(line).toContain('"x-request-id":"req_1"');
-
-    const dryRunLine = formatDryRunDebug(event);
-    expect(dryRunLine).not.toContain('sk-user-should-not-leak');
-    expect(dryRunLine).not.toContain('sk-should-not-leak-either');
-    expect(dryRunLine).toContain('[REDACTED]');
   });
 
-  it('--verbose wires onTransition to stderr', async () => {
+  it('--verbose is accepted on a clean request', async () => {
     const stderrLines: string[] = [];
-    // The dry-run fetch doesn't produce retries, but we verify the option is
-    // accepted and no error is thrown.
     const client = makeHttpClient(
-      { profile: 'default', output: 'json', debug: false, verbose: true, dryRun: true },
+      { profile: 'default', output: 'json', debug: false, verbose: true },
       {
-        env: {} as NodeJS.ProcessEnv,
+        env: KEY_ENV,
         credentialsPath: NO_CREDS_PATH,
+        fetchImpl: okFetch,
         stderr: line => stderrLines.push(line),
       },
     );
-    await client.get('/projects');
-    // No transitions fire on a clean request; just confirm no throw.
-    expect(stderrLines).toContain(DRY_RUN_BANNER);
-  });
-
-  it('uses the fake API key constant (never real)', () => {
-    expect(DRY_RUN_API_KEY).toBe('sk-user-DRY-RUN');
-  });
-});
-
-describe('makeHttpClient — GET /runs/{runId} dry-run path', () => {
-  afterEach(() => {
-    resetDryRunBannerForTesting();
-  });
-
-  it('GET /runs/{runId} returns a run-status-shaped body in dry-run', async () => {
-    const client = makeHttpClient(
-      { profile: 'default', output: 'json', debug: false, dryRun: true },
-      {
-        env: {} as NodeJS.ProcessEnv,
-        credentialsPath: NO_CREDS_PATH,
-        stderr: () => {},
-      },
-    );
-    const result = await client.get<{
-      runId: string;
-      testId: string;
-      status: string;
-    }>('/runs/res_dryrun0001');
-    expect(result.runId).toBeTruthy();
-    expect(result.testId).toBeTruthy();
-    expect(result.status).toBeTruthy();
+    await expect(client.get('/projects')).resolves.toEqual({ ok: true });
+    // No transitions fire on a clean request.
+    expect(stderrLines).toEqual([]);
   });
 });
 
@@ -379,24 +238,20 @@ describe('parseRequestTimeoutFlag', () => {
 // ---------------------------------------------------------------------------
 
 describe('makeHttpClient — requestTimeoutMs propagation', () => {
-  afterEach(() => {
-    resetDryRunBannerForTesting();
-  });
-
-  it('passes requestTimeoutMs from flag to the HttpClient (dry-run path)', () => {
+  it('passes requestTimeoutMs from flag to the HttpClient', () => {
     const client = makeHttpClient(
-      { profile: 'default', output: 'json', debug: false, dryRun: true, requestTimeoutMs: 30_000 },
-      { env: {} as NodeJS.ProcessEnv, credentialsPath: NO_CREDS_PATH, stderr: () => {} },
+      { profile: 'default', output: 'json', debug: false, requestTimeoutMs: 30_000 },
+      { env: KEY_ENV, credentialsPath: NO_CREDS_PATH, stderr: () => {} },
     );
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     expect((client as any).requestTimeoutMs).toBe(30_000);
   });
 
-  it('resolves requestTimeoutMs from env var when flag is not set (dry-run path)', () => {
+  it('resolves requestTimeoutMs from env var when flag is not set', () => {
     const client = makeHttpClient(
-      { profile: 'default', output: 'json', debug: false, dryRun: true },
+      { profile: 'default', output: 'json', debug: false },
       {
-        env: { TESTSPRITE_REQUEST_TIMEOUT_MS: '10000' } as NodeJS.ProcessEnv,
+        env: { ...KEY_ENV, TESTSPRITE_REQUEST_TIMEOUT_MS: '10000' } as NodeJS.ProcessEnv,
         credentialsPath: NO_CREDS_PATH,
         stderr: () => {},
       },
@@ -407,44 +262,25 @@ describe('makeHttpClient — requestTimeoutMs propagation', () => {
 
   it('falls back to REQUEST_TIMEOUT_DEFAULT_MS when neither flag nor env is set', () => {
     const client = makeHttpClient(
-      { profile: 'default', output: 'json', debug: false, dryRun: true },
-      { env: {} as NodeJS.ProcessEnv, credentialsPath: NO_CREDS_PATH, stderr: () => {} },
+      { profile: 'default', output: 'json', debug: false },
+      { env: KEY_ENV, credentialsPath: NO_CREDS_PATH, stderr: () => {} },
     );
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     expect((client as any).requestTimeoutMs).toBe(REQUEST_TIMEOUT_DEFAULT_MS);
   });
 });
 
-describe('makeHttpClient — real path (regression)', () => {
-  afterEach(() => {
-    resetDryRunBannerForTesting();
-  });
-
-  it('throws AUTH_REQUIRED when no credentials are configured and not dry-run', () => {
+describe('makeHttpClient — credentials', () => {
+  it('throws AUTH_REQUIRED when no credentials are configured', () => {
     expect(() =>
       makeHttpClient(
-        { profile: 'default', output: 'json', debug: false, dryRun: false },
+        { profile: 'default', output: 'json', debug: false },
         {
           env: {} as NodeJS.ProcessEnv,
           credentialsPath: NO_CREDS_PATH,
         },
       ),
     ).toThrow(/authentication is required/i);
-  });
-
-  it('does not emit the dry-run banner when dryRun is false', () => {
-    const stderrLines: string[] = [];
-    expect(() =>
-      makeHttpClient(
-        { profile: 'default', output: 'json', debug: false, dryRun: false },
-        {
-          env: {} as NodeJS.ProcessEnv,
-          credentialsPath: NO_CREDS_PATH,
-          stderr: line => stderrLines.push(line),
-        },
-      ),
-    ).toThrow();
-    expect(stderrLines).not.toContain(DRY_RUN_BANNER);
   });
 });
 
@@ -464,7 +300,7 @@ describe('makeHttpClient - API key validation', () => {
     let caught: unknown;
     try {
       makeHttpClient(
-        { profile: 'default', output: 'json', debug: false, dryRun: false },
+        { profile: 'default', output: 'json', debug: false },
         {
           env: { TESTSPRITE_API_KEY: apiKey } as NodeJS.ProcessEnv,
           credentialsPath: NO_CREDS_PATH,
@@ -491,7 +327,7 @@ describe('makeHttpClient - API key validation', () => {
     const fetchImpl = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
     expect(() =>
       makeHttpClient(
-        { profile: 'default', output: 'json', debug: false, dryRun: false },
+        { profile: 'default', output: 'json', debug: false },
         {
           env: { TESTSPRITE_API_KEY: apiKey } as NodeJS.ProcessEnv,
           credentialsPath: NO_CREDS_PATH,
@@ -516,7 +352,7 @@ describe('makeHttpClient - API key validation', () => {
       let caught: unknown;
       try {
         makeHttpClient(
-          { profile: 'default', output: 'json', debug: false, dryRun: false },
+          { profile: 'default', output: 'json', debug: false },
           {
             env: { TESTSPRITE_API_KEY: apiKey } as NodeJS.ProcessEnv,
             credentialsPath: NO_CREDS_PATH,
@@ -540,7 +376,7 @@ describe('makeHttpClient - API key validation', () => {
     let caught: unknown;
     try {
       makeHttpClient(
-        { profile: 'default', output: 'json', debug: false, dryRun: false },
+        { profile: 'default', output: 'json', debug: false },
         {
           env: { TESTSPRITE_API_KEY: '   ' } as NodeJS.ProcessEnv,
           credentialsPath: NO_CREDS_PATH,
@@ -621,31 +457,13 @@ describe('assertValidEndpointUrl', () => {
 });
 
 describe('makeHttpClient — endpoint validation', () => {
-  afterEach(() => {
-    resetDryRunBannerForTesting();
-  });
-
-  it('throws a VALIDATION_ERROR (exit 5) on a malformed --endpoint-url under --dry-run', () => {
-    let caught: unknown;
-    try {
-      makeHttpClient(
-        { profile: 'default', output: 'json', debug: false, dryRun: true, endpointUrl: 'ftp://x' },
-        { env: {} as NodeJS.ProcessEnv, credentialsPath: NO_CREDS_PATH, stderr: () => {} },
-      );
-    } catch (err) {
-      caught = err;
-    }
-    expect(caught).toBeInstanceOf(ApiError);
-    expect((caught as ApiError).exitCode).toBe(5);
-  });
-
   it('rejects a malformed endpoint before the auth check on the real path', () => {
     // No API key is configured, but the malformed endpoint is reported first
     // (a deterministic config error) — exit 5, not exit 3.
     let caught: unknown;
     try {
       makeHttpClient(
-        { profile: 'default', output: 'json', debug: false, dryRun: false, endpointUrl: 'nope' },
+        { profile: 'default', output: 'json', debug: false, endpointUrl: 'nope' },
         { env: {} as NodeJS.ProcessEnv, credentialsPath: NO_CREDS_PATH, stderr: () => {} },
       );
     } catch (err) {

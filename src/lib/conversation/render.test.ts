@@ -39,7 +39,7 @@ function conversation(over: Partial<Conversation>): Conversation {
     id: 'c1',
     projectId: 'p1',
     title: null,
-    url: 'https://portal/c1',
+    portalUrl: 'https://portal/c1',
     state: 'replied',
     model: 'claude-opus-5-5',
     lastSeq: 3,
@@ -323,7 +323,7 @@ describe('waitingNotes', () => {
     title: null,
     state,
     lastMessageAt: '2026-01-01T00:00:00.000Z',
-    url: `https://portal/${id}`,
+    portalUrl: `https://portal/${id}`,
   });
 
   it('names the conversations still waiting for a decision', () => {

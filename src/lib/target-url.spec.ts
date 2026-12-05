@@ -553,7 +553,7 @@ describe('assertNotLocal — error details', () => {
   });
 
   // The discriminating regression case: 127.0.0.2 is loopback-RANGE, but
-  // --local-host accepts only the EXACT literal 127.0.0.1 — an app bound to
+  // A loopback --url accepts only the EXACT literal 127.0.0.1 — an app bound to
   // 127.0.0.2 does not answer on 127.0.0.1, so recommending --local here
   // would tell the user to run a command that cannot reach the address it
   // was just told about. Must NOT get the plain --local hint.

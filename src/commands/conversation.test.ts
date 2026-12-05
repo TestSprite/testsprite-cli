@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { writeProfile } from '../lib/credentials.js';
 import type { FetchImpl } from '../lib/http.js';
 import type { Git } from '../lib/conversation/change.js';
-import { rememberConversation } from '../lib/conversation/context.js';
+import { rememberConversation, resolveConversationId } from '../lib/conversation/context.js';
 import type { Conversation } from '../lib/conversation/types.js';
 import { resultLine } from '../../test/helpers/result-list.js';
 import { runListing } from '../../test/helpers/project-run.js';
@@ -45,7 +45,7 @@ function conversation(over: Partial<Conversation> = {}): Conversation {
     id: 'c1',
     projectId: 'p1',
     title: null,
-    url: 'https://portal/p1/agent/c1',
+    portalUrl: 'https://portal/p1/agent/c1',
     state: 'replied',
     model: 'claude-opus-5-5',
     lastSeq: 7,
@@ -110,7 +110,6 @@ async function run(argv: string[], fetchImpl: ConversationDeps['fetchImpl']): Pr
     .option('--output <mode>', '', 'text')
     .option('--profile <name>')
     .option('--endpoint-url <url>')
-    .option('--dry-run')
     .option('--debug')
     .option('--verbose')
     .option('--request-timeout <seconds>');
@@ -121,6 +120,69 @@ async function run(argv: string[], fetchImpl: ConversationDeps['fetchImpl']): Pr
 }
 
 describe('testsprite plan', () => {
+  describe('when the first message fails', () => {
+    const routes = {
+      'GET /projects/p1/env': () => ({ environments: [] }),
+      'GET /projects/p1/conversations': () => ({ conversations: [] }),
+      'POST /projects/p1/conversations': () => ({
+        id: 'c1',
+        portalUrl: 'https://portal/c1',
+        model: 'm',
+      }),
+    };
+    const failingSend = (fail: () => Response | never): ConversationDeps['fetchImpl'] => {
+      const { fetchImpl } = backend(routes);
+      return async (url, init = {}) =>
+        String(url instanceof Request ? url.url : url).endsWith('/conversations/c1/messages')
+          ? fail()
+          : fetchImpl(url, init);
+    };
+
+    it('keeps the conversation it started when the message got no answer', async () => {
+      let sends = 0;
+      await expect(
+        run(
+          ['plan', 'cover', 'coupons', '--project', 'p1'],
+          failingSend(() => {
+            sends++;
+            throw new Error('ECONNRESET');
+          }),
+        ),
+      ).rejects.toMatchObject({ exitCode: 10 });
+      expect(sends).toBe(1);
+      expect(resolveConversationId(undefined, 'p1', { root: deps.cwd! })).toBe('c1');
+      expect(stderr.join('\n')).toContain(
+        'The request may have reached the agent. Check it with testsprite status --project p1: https://portal/c1',
+      );
+    });
+
+    it('does not keep a conversation whose message the server refused', async () => {
+      await expect(
+        run(
+          ['plan', 'cover', 'coupons', '--project', 'p1'],
+          failingSend(() =>
+            Response.json(
+              {
+                error: {
+                  code: 'VALIDATION_ERROR',
+                  message: 'bad message',
+                  nextAction: '',
+                  requestId: 'r1',
+                  details: {},
+                },
+              },
+              { status: 400 },
+            ),
+          ),
+        ),
+      ).rejects.toMatchObject({ exitCode: 5 });
+      expect(() => resolveConversationId(undefined, 'p1', { root: deps.cwd! })).toThrow(
+        /No conversation was started/,
+      );
+      expect(stderr.join('\n')).not.toContain('may have reached the agent');
+    });
+  });
+
   it('starts a conversation, tells the agent a coding agent is calling, and follows it', async () => {
     const { calls, fetchImpl } = backend({
       'GET /projects/p1/env': () => ({
@@ -129,8 +191,7 @@ describe('testsprite plan', () => {
             name: 'default',
             url: 'https://shop.example.com',
             isDefault: true,
-            authMode: 'manual',
-            hasCredentials: false,
+            signIn: { mode: 'manual', username: null },
           },
         ],
       }),
@@ -141,11 +202,15 @@ describe('testsprite plan', () => {
             title: 'older',
             state: 'proposed',
             lastMessageAt: '2026-01-01T00:00:00.000Z',
-            url: 'https://portal/c0',
+            portalUrl: 'https://portal/c0',
           },
         ],
       }),
-      'POST /projects/p1/conversations': () => ({ id: 'c1', url: 'https://portal/c1', model: 'm' }),
+      'POST /projects/p1/conversations': () => ({
+        id: 'c1',
+        portalUrl: 'https://portal/c1',
+        model: 'm',
+      }),
       'POST /projects/p1/conversations/c1/messages': () => ({ seq: 1 }),
       'GET /projects/p1/conversations/c1': () =>
         conversation({
@@ -161,7 +226,7 @@ describe('testsprite plan', () => {
     ).toEqual({ title: 'cover coupons' });
     const send = calls.find(c => c.path.endsWith('/messages'))!;
     expect(send.body).toEqual({ text: 'cover coupons', brief: { caller: 'agent' } });
-    expect(send.headers['idempotency-key']).toBeTruthy();
+    expect(Object.keys(send.headers).map(k => k.toLowerCase())).not.toContain('idempotency-key');
     expect(calls.filter(c => c.method === 'GET').map(c => c.path)).toEqual([
       '/projects/p1/env',
       '/projects/p1/conversations',
@@ -185,7 +250,7 @@ describe('testsprite plan', () => {
 
   it('exits 7 when the agent is still working at the deadline', async () => {
     const { fetchImpl } = backend({
-      'POST /projects/p1/conversations': () => ({ id: 'c1', url: 'u', model: 'm' }),
+      'POST /projects/p1/conversations': () => ({ id: 'c1', portalUrl: 'u', model: 'm' }),
       'POST /projects/p1/conversations/c1/messages': () => ({ seq: 1 }),
       'GET /projects/p1/conversations/c1': () => conversation({ state: 'working', reply: null }),
     });
@@ -201,7 +266,11 @@ describe('testsprite plan', () => {
 describe('a project taken from this folder', () => {
   const NOTICE = 'the one last used in this folder; pass --project for another.';
   const planRoutes = (extra: Record<string, (body: unknown) => unknown> = {}) => ({
-    'POST /projects/p1/conversations': () => ({ id: 'c1', url: 'https://portal/c1', model: 'm' }),
+    'POST /projects/p1/conversations': () => ({
+      id: 'c1',
+      portalUrl: 'https://portal/c1',
+      model: 'm',
+    }),
     'POST /projects/p1/conversations/c1/messages': () => ({ seq: 1 }),
     'GET /projects/p1/conversations/c1': () => conversation(),
     ...extra,
@@ -298,7 +367,7 @@ describe('testsprite apply', () => {
     );
     const apply = calls.find(c => c.path.endsWith('/apply'))!;
     expect(apply.body).toEqual({ card: 'card-1', exclude: ['2', 'CHK-9'] });
-    expect(apply.headers['idempotency-key']).toBeTruthy();
+    expect(Object.keys(apply.headers).map(k => k.toLowerCase())).not.toContain('idempotency-key');
     expect(stderr.join('\n')).toContain('✓ created CHK-011');
     expect(stdout.join('\n')).toContain('The agent replied.');
     expect(stdout.join('\n')).toContain('testsprite run k11 --wait');

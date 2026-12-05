@@ -1,13 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Git } from '../lib/conversation/change.js';
 import { rememberConversation, resolveProject } from '../lib/conversation/context.js';
-import { ApiError } from '../lib/errors.js';
+import { ApiError, TransportError } from '../lib/errors.js';
 import { terminalWidth } from '../lib/ticker.js';
-import { DRY_RUN_BANNER, resetDryRunBannerForTesting } from '../lib/client-factory.js';
 import {
   type CliProject,
   type CliDeleteProjectResponse,
@@ -16,6 +15,7 @@ import {
   renderProjectListText,
   runCreate,
   runDelete,
+  runDeletePreview,
   runGet,
   runList,
   runUpdate,
@@ -279,13 +279,13 @@ describe('runList', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it('rejects invalid dry-run pagination before emitting the dry-run banner', async () => {
+  it('rejects invalid pagination before any request', async () => {
     const stderr: string[] = [];
     const fetchImpl = vi.fn();
 
     await expect(
       runList(
-        { profile: 'default', output: 'json', debug: false, dryRun: true, pageSize: 1.5 },
+        { profile: 'default', output: 'json', debug: false, pageSize: 1.5 },
         {
           credentialsPath: join(mkdtempSync(join(tmpdir(), 'cli-p2-dryrun-')), 'credentials'),
           fetchImpl: fetchImpl as unknown as typeof globalThis.fetch,
@@ -299,7 +299,7 @@ describe('runList', () => {
     });
 
     expect(fetchImpl).not.toHaveBeenCalled();
-    expect(stderr.join('\n')).not.toContain(DRY_RUN_BANNER);
+    expect(stderr).toEqual([]);
   });
 
   it('rejects pageSize=101 with VALIDATION_ERROR exit 5 (Fix 7 — upper-bound enforced client-side)', async () => {
@@ -839,7 +839,7 @@ describe('runGet', () => {
     const block = out.join('\n');
     expect(block).toContain('defaultEnv:  staging');
     expect(block).toContain('envs:        2');
-    expect(block).toContain(`testsprite project env list ${PROJECT_FIXTURE.id}`);
+    expect(block).toContain(`testsprite project env list --project ${PROJECT_FIXTURE.id}`);
   });
 
   it('get omits environment lines for older servers', async () => {
@@ -1042,8 +1042,7 @@ describe("project create makes the new project this folder's", () => {
     const program = new Command()
       .exitOverride()
       .option('--output <mode>', '', 'text')
-      .option('--profile <name>')
-      .option('--dry-run');
+      .option('--profile <name>');
     program.addCommand(
       createProjectCommand({
         env: {},
@@ -1080,17 +1079,10 @@ describe("project create makes the new project this folder's", () => {
       });
     },
   );
-
-  it('remembers nothing under --dry-run', async () => {
-    const cwd = mkdtempSync(join(tmpdir(), 'cli-project-folder-'));
-    await create(cwd, ['--dry-run']);
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- this test's own mkdtempSync folder, never user input.
-    expect(existsSync(join(cwd, '.testsprite', 'agent.json'))).toBe(false);
-  });
 });
 
 describe('runCreate', () => {
-  it('P6 FE happy — POSTs /projects with type=frontend + name + idempotency header', async () => {
+  it('P6 FE happy — POSTs /projects with type=frontend + name and no idempotency header', async () => {
     const { credentialsPath } = makeCreds();
     const sentBodies: unknown[] = [];
     const sentHeaders: Record<string, string>[] = [];
@@ -1124,7 +1116,6 @@ describe('runCreate', () => {
         debug: false,
         type: 'frontend',
         name: 'My FE App',
-        idempotencyKey: 'idem-fe-001',
       },
       {
         credentialsPath,
@@ -1140,12 +1131,9 @@ describe('runCreate', () => {
     const body = sentBodies[0] as Record<string, unknown>;
     expect(body.type).toBe('frontend');
     expect(body.name).toBe('My FE App');
-    // Verify idempotency header
-    const h = sentHeaders[0]!;
-    expect(h['idempotency-key']).toBe('idem-fe-001');
-    // User-supplied idempotency key is NOT echoed to stderr (P2-6: only
-    // auto-generated keys are surfaced at --verbose/--debug/json mode).
-    expect(stderrLines.some(l => l.includes('idem-fe-001'))).toBe(false);
+    // No key is sent, and none is printed.
+    expect(Object.keys(sentHeaders[0]!).map(k => k.toLowerCase())).not.toContain('idempotency-key');
+    expect([...stderrLines, ...out].join('\n')).not.toMatch(/idempotency/i);
   });
 
   it('P6 BE happy — POSTs /projects with type=backend', async () => {
@@ -1171,38 +1159,6 @@ describe('runCreate', () => {
 
     expect(result.id).toBe('proj_be');
     expect(result.type).toBe('backend');
-  });
-
-  it('P6 — dry-run returns canned shape without hitting the network', async () => {
-    resetDryRunBannerForTesting();
-    const { credentialsPath } = makeCreds();
-    const fetchImpl = vi.fn(async () => {
-      throw new Error('should not hit network in dry-run');
-    });
-    const out: string[] = [];
-    const err: string[] = [];
-    const result = await runCreate(
-      {
-        profile: 'default',
-        output: 'json',
-        debug: false,
-        dryRun: true,
-        type: 'frontend',
-        name: 'DryRun Project',
-      },
-      {
-        credentialsPath,
-        fetchImpl: fetchImpl as unknown as typeof fetch,
-        stdout: line => out.push(line),
-        stderr: line => err.push(line),
-      },
-    );
-
-    expect(fetchImpl).not.toHaveBeenCalled();
-    expect(result.type).toBe('frontend');
-    expect(result.name).toBe('DryRun Project');
-    // The canned sample must carry the "not from the server" banner.
-    expect(err).toContain(DRY_RUN_BANNER);
   });
 
   it('P6 — renders text mode with §6.1 field labels', async () => {
@@ -1306,26 +1262,6 @@ describe('runCreate', () => {
       expect(result.id).toBe('proj_legacy_shape');
       expect(result.projectId).toBe('proj_legacy_shape');
     });
-
-    it('--dry-run sample teaches both id field names', async () => {
-      resetDryRunBannerForTesting();
-      const { credentialsPath } = makeCreds();
-      const result = await runCreate(
-        {
-          profile: 'default',
-          output: 'json',
-          debug: false,
-          dryRun: true,
-          type: 'frontend',
-          name: 'DryRun Shape Project',
-        },
-        { credentialsPath, stdout: () => {}, stderr: () => {} },
-      );
-
-      expect(typeof result.projectId).toBe('string');
-      expect(typeof result.id).toBe('string');
-      expect(result.projectId).toBe(result.id);
-    });
   });
 });
 
@@ -1360,7 +1296,6 @@ describe('runUpdate', () => {
         debug: false,
         projectId: 'proj_abc',
         name: 'New Name',
-        idempotencyKey: 'idem-upd-001',
       },
       {
         credentialsPath,
@@ -1375,8 +1310,7 @@ describe('runUpdate', () => {
     expect(sentMethods[0]).toBe('PATCH');
     const body = sentBodies[0] as Record<string, unknown>;
     expect(body.name).toBe('New Name');
-    // User-supplied idempotency key is NOT echoed to stderr (P2-6).
-    expect(stderrLines.some(l => l.includes('idem-upd-001'))).toBe(false);
+    expect(stderrLines.join('\n')).not.toContain('idempotency-key');
   });
 
   it('sends testIdAttributes as an ordered list; --clear sends null', async () => {
@@ -1530,37 +1464,6 @@ describe('runUpdate', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it('P7 — dry-run returns canned shape without network call', async () => {
-    resetDryRunBannerForTesting();
-    const { credentialsPath } = makeCreds();
-    const fetchImpl = vi.fn(async () => {
-      throw new Error('should not hit network');
-    });
-    const err: string[] = [];
-    const result = await runUpdate(
-      {
-        profile: 'default',
-        output: 'json',
-        debug: false,
-        dryRun: true,
-        projectId: 'proj_dry',
-        name: 'Dry Name',
-      },
-      {
-        credentialsPath,
-        fetchImpl: fetchImpl as unknown as typeof fetch,
-        stdout: () => {},
-        stderr: line => err.push(line),
-      },
-    );
-
-    expect(fetchImpl).not.toHaveBeenCalled();
-    expect(result.id).toBe('proj_dry');
-    expect(result.updatedFields).toContain('name');
-    // The canned sample must carry the "not from the server" banner.
-    expect(err).toContain(DRY_RUN_BANNER);
-  });
-
   it('P7 — renders text mode with updatedFields and updatedAt', async () => {
     const { credentialsPath } = makeCreds();
     const updateResponse: CliUpdateProjectResponse = {
@@ -1691,25 +1594,132 @@ describe('runUpdate', () => {
       expect(result.id).toBe('proj_legacy_update_shape');
       expect(result.projectId).toBe('proj_legacy_update_shape');
     });
+  });
+});
 
-    it('--dry-run sample teaches both id field names', async () => {
-      resetDryRunBannerForTesting();
-      const { credentialsPath } = makeCreds();
-      const result = await runUpdate(
-        {
-          profile: 'default',
-          output: 'json',
-          debug: false,
-          dryRun: true,
-          projectId: 'proj_dryrun_update_shape',
-          name: 'New Name',
-        },
-        { credentialsPath, stdout: () => {}, stderr: () => {} },
-      );
-
-      expect(result.projectId).toBe('proj_dryrun_update_shape');
-      expect(result.id).toBe('proj_dryrun_update_shape');
+describe('runDeletePreview (project delete --dry-run)', () => {
+  const impact = {
+    projectId: 'proj_alpha',
+    name: 'Shop',
+    tests: 12,
+    environments: ['production', 'staging'],
+    schedules: [{ id: 'sch_1', name: 'Nightly' }],
+    testLists: [{ id: 'tl_1', name: 'Smoke', tests: 4 }],
+    runsInFlight: ['run_1'],
+  };
+  const preview = (
+    output: 'text' | 'json',
+    handler: Parameters<typeof makeFetch>[0] = () => ({ body: impact }),
+  ) => {
+    const { credentialsPath } = makeCreds();
+    const requests: string[] = [];
+    const out: string[] = [];
+    const fetchImpl = makeFetch((url, init) => {
+      requests.push(`${init.method ?? 'GET'} ${new URL(url).pathname}`);
+      return handler(url, init);
     });
+    const result = runDeletePreview(
+      { profile: 'default', output, debug: false, projectId: 'proj_alpha' },
+      { credentialsPath, fetchImpl, stdout: line => out.push(line), stderr: () => {} },
+    );
+    return { result, requests, out };
+  };
+
+  it('reads what the delete would remove, and deletes nothing', async () => {
+    const { result, requests, out } = preview('text');
+    await expect(result).resolves.toEqual(impact);
+    expect(requests).toEqual(['GET /api/cli/v1/projects/proj_alpha/delete-impact']);
+    expect(out.join('\n')).toBe(
+      [
+        '[dry-run] Nothing was deleted.',
+        'Deleting project Shop (proj_alpha) would delete:',
+        '  12 tests and their results',
+        '  2 environments: production, staging',
+        '  1 schedule:',
+        '    Nightly (sch_1)',
+        '1 test list would lose tests (the lists stay):',
+        '    Smoke (tl_1): 4 tests',
+        '1 run still in flight would be deleted with it:',
+        '    run_1',
+      ].join('\n'),
+    );
+  });
+
+  it('JSON is the server answer under dryRun: true', async () => {
+    const { result, out } = preview('json');
+    await result;
+    expect(JSON.parse(out.join('\n'))).toEqual({ dryRun: true, ...impact });
+  });
+
+  it('a server without the route: UNSUPPORTED, and no DELETE in its place', async () => {
+    const { result, requests } = preview('text', url => ({
+      status: 404,
+      body: {
+        message: `Cannot GET ${new URL(url).pathname}`,
+        error: 'Not Found',
+        statusCode: 404,
+      },
+    }));
+    await expect(result).rejects.toMatchObject({
+      code: 'UNSUPPORTED',
+      exitCode: 7,
+      message: 'This server cannot preview `testsprite project delete` yet.',
+    });
+    expect(requests).toEqual(['GET /api/cli/v1/projects/proj_alpha/delete-impact']);
+  });
+
+  it('a project that does not exist stays NOT_FOUND (exit 4)', async () => {
+    const { result } = preview('text', () => ({
+      status: 404,
+      body: {
+        error: {
+          code: 'NOT_FOUND',
+          message: 'Project not found.',
+          nextAction: 'List projects.',
+          requestId: 'req_1',
+          details: { resource: 'project', id: 'proj_alpha' },
+        },
+      },
+    }));
+    await expect(result).rejects.toMatchObject({ code: 'NOT_FOUND', exitCode: 4 });
+  });
+});
+
+describe('project delete: --dry-run on the command', () => {
+  async function run(args: string[]): Promise<string[]> {
+    const { credentialsPath } = makeCreds();
+    const requests: string[] = [];
+    const program = new Command().exitOverride().option('--output <mode>', '', 'json');
+    program.addCommand(
+      createProjectCommand({
+        env: {},
+        credentialsPath,
+        fetchImpl: makeFetch((url, init) => {
+          requests.push(`${init.method ?? 'GET'} ${new URL(url).pathname}`);
+          return {
+            body: {
+              projectId: 'proj_alpha',
+              name: 'Shop',
+              tests: 0,
+              environments: [],
+              schedules: [],
+              testLists: [],
+              runsInFlight: [],
+            },
+          };
+        }),
+        stdout: () => {},
+        stderr: () => {},
+      }),
+    );
+    await program.parseAsync(['project', 'delete', 'proj_alpha', ...args], { from: 'user' });
+    return requests;
+  }
+
+  it('previews without --confirm, and with it still deletes nothing', async () => {
+    const expected = ['GET /api/cli/v1/projects/proj_alpha/delete-impact'];
+    expect(await run(['--dry-run'])).toEqual(expected);
+    expect(await run(['--dry-run', '--confirm'])).toEqual(expected);
   });
 });
 
@@ -1740,7 +1750,7 @@ describe('runDelete', () => {
     expect(called).toBe(0);
   });
 
-  it('DELETEs /projects/{id} with a minted idempotency-key when --confirm is set', async () => {
+  it('DELETEs /projects/{id} with no idempotency-key when --confirm is set', async () => {
     const { credentialsPath } = makeCreds();
     const deleteResponse: CliDeleteProjectResponse = {
       projectId: 'proj_alpha',
@@ -1748,7 +1758,7 @@ describe('runDelete', () => {
     };
     let seenUrl = '';
     let seenMethod = '';
-    let seenIdemKey: string | null = null;
+    let seenIdemKey: string | null = 'unset';
     const fetchImpl = (async (input: Parameters<typeof fetch>[0], init: RequestInit = {}) => {
       seenUrl = typeof input === 'string' ? input : (input as { url: string }).url;
       seenMethod = init.method ?? 'GET';
@@ -1772,57 +1782,9 @@ describe('runDelete', () => {
 
     expect(seenMethod).toBe('DELETE');
     expect(seenUrl).toContain('/api/cli/v1/projects/proj_alpha');
-    expect(seenIdemKey).toMatch(/^cli-delete-[0-9a-f-]{36}$/);
+    expect(seenIdemKey).toBeNull();
     expect(result.projectId).toBe('proj_alpha');
     expect(result.deletedAt).toBe('2026-05-16T10:00:00.000Z');
-  });
-
-  it('forwards a caller-supplied --idempotency-key verbatim', async () => {
-    const { credentialsPath } = makeCreds();
-    let seenIdemKey: string | null = null;
-    const fetchImpl = (async (_input: Parameters<typeof fetch>[0], init: RequestInit = {}) => {
-      seenIdemKey = new Headers(init.headers).get('idempotency-key');
-      return new Response(
-        JSON.stringify({ projectId: 'proj_alpha', deletedAt: '2026-05-16T10:00:00.000Z' }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      );
-    }) as typeof fetch;
-
-    await runDelete(
-      {
-        profile: 'default',
-        output: 'json',
-        debug: false,
-        projectId: 'proj_alpha',
-        confirm: true,
-        idempotencyKey: 'idem-del-001',
-      },
-      { credentialsPath, fetchImpl, stdout: () => {}, stderr: () => {} },
-    );
-
-    expect(seenIdemKey).toBe('idem-del-001');
-  });
-
-  it('--dry-run bypasses --confirm and returns the canned sample without network', async () => {
-    resetDryRunBannerForTesting();
-    const { credentialsPath } = makeCreds();
-    const err: string[] = [];
-    // No fetchImpl → the client-factory dry-run fetch serves the samples.ts value.
-    const result = await runDelete(
-      {
-        profile: 'default',
-        output: 'json',
-        debug: false,
-        dryRun: true,
-        projectId: 'project_b3c91efa',
-        confirm: false,
-      },
-      { credentialsPath, stdout: () => {}, stderr: line => err.push(line) },
-    );
-
-    expect(result.projectId).toBe('project_b3c91efa');
-    expect(result.deletedAt).toBe('2026-05-16T00:00:00.000Z');
-    expect(err).toContain(DRY_RUN_BANNER);
   });
 
   it('renders text mode with projectId and deletedAt', async () => {
@@ -1906,9 +1868,9 @@ describe('project compatibility contracts', () => {
     expect(header.indexOf('CREATED')).toBeLessThan(header.indexOf('DEFAULT ENV'));
   });
 
-  it('project update retries one transient conflict with the same idempotency key', async () => {
+  it('project update retries one transient conflict, with no idempotency key', async () => {
     const { credentialsPath } = makeCreds();
-    const headers: string[] = [];
+    const headers: Array<string | null> = [];
     const result = await onFakeTimers(() =>
       runUpdate(
         {
@@ -1921,7 +1883,7 @@ describe('project compatibility contracts', () => {
         {
           credentialsPath,
           fetchImpl: makeFetch((_url, init) => {
-            headers.push(new Headers(init.headers).get('idempotency-key')!);
+            headers.push(new Headers(init.headers).get('idempotency-key'));
             return headers.length === 1
               ? {
                   status: 409,
@@ -1943,8 +1905,34 @@ describe('project compatibility contracts', () => {
       ),
     ).catch(err => err as ApiError);
     expect(result).not.toBeInstanceOf(ApiError);
-    expect(headers).toHaveLength(2);
-    expect(headers[0]).toBe(headers[1]);
+    expect(headers).toEqual([null, null]);
+  });
+
+  it('project update is sent once on a transport failure', async () => {
+    const { credentialsPath } = makeCreds();
+    const headers: Array<string | null> = [];
+    const fetchImpl = (async (_input: Parameters<typeof fetch>[0], init: RequestInit = {}) => {
+      headers.push(new Headers(init.headers).get('idempotency-key'));
+      if (headers.length === 1) throw new TypeError('fetch failed');
+      return new Response(
+        JSON.stringify({ projectId: PROJECT_FIXTURE.id, updatedFields: ['name'] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+    const result = await onFakeTimers(() =>
+      runUpdate(
+        {
+          profile: 'default',
+          output: 'json',
+          debug: false,
+          projectId: PROJECT_FIXTURE.id,
+          name: 'New name',
+        },
+        { credentialsPath, fetchImpl, stdout: () => {}, stderr: () => {} },
+      ),
+    ).catch(err => err as Error);
+    expect(result).toBeInstanceOf(TransportError);
+    expect(headers).toEqual([null]);
   });
 });
 
@@ -1952,10 +1940,10 @@ describe('project compatibility contracts', () => {
 // A project created without a coding agent must not dead-end. After
 // a real create in text mode, one [hint] on stderr points at the project's
 // agent: plan, then apply. JSON callers already hold the
-// id, and --dry-run would embed the canned sample id, so neither gets it.
+// id, so they do not get it.
 // ---------------------------------------------------------------------------
 describe('first-suite signpost after `project create`', () => {
-  it('text mode, frontend: [hint] names plan and apply with the real id', async () => {
+  it('text mode, frontend: [hint] names plan and apply without the id the folder remembers', async () => {
     const { credentialsPath } = makeCreds();
     const createdProject: CliProject = {
       ...PROJECT_FIXTURE,
@@ -1979,8 +1967,9 @@ describe('first-suite signpost after `project create`', () => {
 
     const hint = stderrLines.find(l => l.startsWith('[hint]'));
     expect(hint).toBeDefined();
-    expect(hint).toContain('testsprite project env create proj_fe_signpost --name default');
-    expect(hint).toContain('testsprite plan --project proj_fe_signpost');
+    expect(hint).toContain('testsprite project env create --name default');
+    expect(hint).toContain('testsprite plan\n');
+    expect(hint).not.toContain('proj_fe_signpost');
     expect(hint).toContain('testsprite apply');
     expect(hint).not.toContain('--file');
   });
@@ -2009,8 +1998,9 @@ describe('first-suite signpost after `project create`', () => {
 
     const hint = stderrLines.find(l => l.startsWith('[hint]'));
     expect(hint).toBeDefined();
-    expect(hint).toContain('testsprite project env create proj_be_signpost --name default');
-    expect(hint).toContain('testsprite plan --project proj_be_signpost --file <api-spec.yaml>');
+    expect(hint).toContain('testsprite project env create --name default');
+    expect(hint).toContain('testsprite plan --file <api-spec.yaml>');
+    expect(hint).not.toContain('proj_be_signpost');
     expect(hint).toContain('testsprite apply');
   });
 
@@ -2029,33 +2019,6 @@ describe('first-suite signpost after `project create`', () => {
         name: 'JSON FE',
       },
       { credentialsPath, fetchImpl, stdout: () => {}, stderr: line => stderrLines.push(line) },
-    );
-
-    expect(stderrLines.some(l => l.startsWith('[hint]'))).toBe(false);
-  });
-
-  it('--dry-run: no hint — the command would embed the canned sample id', async () => {
-    const { credentialsPath } = makeCreds();
-    const fetchImpl = vi.fn(async () => {
-      throw new Error('should not hit network in dry-run');
-    });
-    const stderrLines: string[] = [];
-
-    await runCreate(
-      {
-        profile: 'default',
-        output: 'text',
-        debug: false,
-        dryRun: true,
-        type: 'frontend',
-        name: 'Dry FE',
-      },
-      {
-        credentialsPath,
-        fetchImpl: fetchImpl as unknown as typeof fetch,
-        stdout: () => {},
-        stderr: line => stderrLines.push(line),
-      },
     );
 
     expect(stderrLines.some(l => l.startsWith('[hint]'))).toBe(false);

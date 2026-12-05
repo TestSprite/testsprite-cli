@@ -1,5 +1,5 @@
 /**
- * Loopback target handling (`project env create --local <port>` / `--url`) and the pre-charge port probe.
+ * Loopback target handling (`project env create --url http://localhost:<port>`) and the pre-charge port probe.
  *
  * Separate from `target-url-preflight.ts` on purpose, even though both answer
  * "is the thing I am about to bill a run against actually there". They probe
@@ -39,9 +39,6 @@ export const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '::1'] as const;
 
 export type LoopbackHost = (typeof LOOPBACK_HOSTS)[number];
 
-/** Default host for a new `--local <port>` shorthand target. */
-export const DEFAULT_LOCAL_HOST: LoopbackHost = 'localhost';
-
 /**
  * Per-candidate dial budget. Deliberately short: this is a loopback connect on
  * the caller's own machine, where a live listener answers in microseconds. A
@@ -54,9 +51,7 @@ export type LocalPortProbeOutcome = { verdict: 'ok' } | { verdict: 'refuse'; rea
 export interface LocalPortProbeDeps {
   /**
    * Dial one candidate; resolve on connect, reject on failure. Defaults to a
-   * real `net.connect`. Injectable so a test can prove the
-   * `--skip-preflight` path makes ZERO attempts — the assertion that matters
-   * for the pre-charge guarantee.
+   * real `net.connect`. Injectable so a test can count the attempts.
    */
   connect?: (host: string, port: number, timeoutMs: number) => Promise<void>;
   /** Candidate resolver. Defaults to the vendored client's own. */
@@ -66,32 +61,10 @@ export interface LocalPortProbeDeps {
   ) => Promise<Array<{ host: string; port: number }>>;
 }
 
-/** Parse `--local <port>`. Strict: this becomes part of a URL a run is billed against. */
-export function parseLocalPort(raw: string): number {
-  const port = Number(raw);
-  if (
-    raw.trim() !== raw ||
-    raw.length === 0 ||
-    !Number.isInteger(port) ||
-    port < 1 ||
-    port > 65535
-  ) {
-    throw localValidationError('local', 'must be a port number between 1 and 65535');
-  }
-  return port;
-}
-
-/**
- * Normalise and validate `--local-host`. Rejects everything outside
- * {@link LOOPBACK_HOSTS} with zero network calls — a tunnel reaches the
- * caller's own machine and nothing else, so a non-loopback value here is a
- * misunderstanding to correct immediately, not a request to forward.
- */
 /**
  * The loopback spelling a host string names, or `undefined` when it names
  * anything else. Accepts bracketed IPv6 (`[::1]`, as `URL.hostname` renders
- * it) and any letter case. This is the membership question; callers that
- * need a refusal on a miss use {@link normalizeLocalHost}.
+ * it) and any letter case.
  */
 export function loopbackHost(raw: string): LoopbackHost | undefined {
   const unbracketed = raw.startsWith('[') && raw.endsWith(']') ? raw.slice(1, -1) : raw;
@@ -99,42 +72,7 @@ export function loopbackHost(raw: string): LoopbackHost | undefined {
   return LOOPBACK_HOSTS.find(host => host === candidate);
 }
 
-export function normalizeLocalHost(raw: string | undefined): LoopbackHost {
-  if (raw === undefined) return DEFAULT_LOCAL_HOST;
-  const match = loopbackHost(raw);
-  if (match === undefined) {
-    throw localValidationError(
-      'local-host',
-      `must name your own machine — one of ${LOOPBACK_HOSTS.join(', ')}. ` +
-        'A tunnel only reaches the machine running this CLI; to test a reachable ' +
-        'address use --target-url instead',
-      [...LOOPBACK_HOSTS],
-    );
-  }
-  return match;
-}
-
-/**
- * `normalizeLocalHost` for a command whose alternative to `--local` is `--url`
- * (`project create/update`, `project env create/update`) rather than
- * `--target-url`, so the refusal names the flag that command actually has.
- */
-export function normalizeStoredLocalHost(raw: string | undefined): LoopbackHost {
-  try {
-    return normalizeLocalHost(raw);
-  } catch (err) {
-    if (err instanceof ApiError && typeof err.details?.reason === 'string') {
-      throw localValidationError(
-        'local-host',
-        err.details.reason.replace('--target-url', '--url'),
-        err.details.accepted,
-      );
-    }
-    throw err;
-  }
-}
-
-/** The target `--local <port> [--local-host]` names on a project or environment write. */
+/** The app on this machine a loopback `--url` names on an environment write: its host and port. */
 export interface StoredLocalTarget {
   host: LoopbackHost;
   port: number;
@@ -167,76 +105,29 @@ export function parseLoopbackTargetUrl(
 }
 
 /**
- * Parse the `--local` / `--local-host` / `--url` trio a stored-target write
- * takes. `--local` and `--url` are two spellings of one field, so both is a
- * contradiction; `--local-host` only means something next to `--local`; the
- * port is validated strictly because it becomes part of a URL runs are billed
- * against. Returns the local target for either shorthand or loopback URL input,
- * or `undefined` for a public URL (or no target).
+ * The local target a stored-target write names: the host and port of a
+ * loopback `--url`, validated strictly because the URL is what runs are
+ * billed against. `undefined` for a public URL, or no URL.
  */
-export function parseStoredLocalTarget(opts: {
-  local?: string;
-  localHost?: string;
-  url?: string;
-}): StoredLocalTarget | undefined {
-  if (opts.local !== undefined && opts.url !== undefined) {
-    throw flagPairError('--local and --url are mutually exclusive');
-  }
-  if (opts.localHost !== undefined && opts.local === undefined) {
-    throw flagPairError('--local-host requires --local');
-  }
-  if (opts.local === undefined) {
-    return opts.url === undefined ? undefined : parseLoopbackTargetUrl(opts.url, 'url');
-  }
-  if (!/^\d+$/.test(opts.local)) {
-    throw flagPairError('--local must be a port number between 1 and 65535');
-  }
-  return { host: normalizeStoredLocalHost(opts.localHost), port: parseLocalPort(opts.local) };
-}
-
-function flagPairError(message: string): ApiError {
-  return ApiError.fromEnvelope({
-    error: {
-      code: 'VALIDATION_ERROR',
-      message: 'Invalid request.',
-      nextAction: message,
-      requestId: 'local',
-      details: { reason: 'missing_required_flag' },
-    },
-  });
+export function parseStoredLocalTarget(opts: { url?: string }): StoredLocalTarget | undefined {
+  return opts.url === undefined ? undefined : parseLoopbackTargetUrl(opts.url, 'url');
 }
 
 /**
- * Refuse a stored-target write (`project env create` / `project env update`
- * with `--local`) whose loopback port has nothing listening, so a typo in the
- * port is caught before a row exists anywhere. `skipPreflight` is a pure no-op.
+ * The warning for a stored-target write (`project env create` / `project env
+ * update` with a loopback `--url`) whose port has nothing listening, or
+ * `undefined` when something answers. The environment is saved either way: the
+ * app does not have to be up to describe where it will be. A run on it is what
+ * refuses a dead port.
  */
-export async function assertStoredLocalTargetListening(
+export async function storedLocalTargetWarning(
   target: StoredLocalTarget,
-  opts: { skipPreflight?: boolean; local?: string },
   deps: LocalPortProbeDeps = {},
-): Promise<void> {
-  if (opts.skipPreflight) return;
+): Promise<string | undefined> {
   const outcome = await probeLocalPort(target.host, target.port, deps);
-  if (outcome.verdict === 'refuse') {
-    const targetUrl = buildLocalTargetUrl(target.host, target.port);
-    const flag = opts.local !== undefined ? 'local' : 'url';
-    throw ApiError.fromEnvelope({
-      error: {
-        code: 'VALIDATION_ERROR',
-        message: `Nothing is listening on ${targetUrl}. Start your app first, or pass --skip-preflight.`,
-        nextAction: `Verify --${flag} names the port your app listens on.`,
-        requestId: 'local',
-        details: {
-          field: flag,
-          reason: 'local-port-not-listening',
-          host: target.host,
-          port: target.port,
-          probeReason: outcome.reason,
-        },
-      },
-    });
-  }
+  if (outcome.verdict !== 'refuse') return undefined;
+  const targetUrl = buildLocalTargetUrl(target.host, target.port);
+  return `Warning: nothing is listening on ${targetUrl}; start your app there before running tests on this environment.`;
 }
 
 /** `http://<host>:<port>`, with IPv6 bracketed as the URL grammar requires. */
@@ -323,11 +214,8 @@ export async function probeLocalPort(
   };
 }
 
-/** Shared refusal wording that names the one explicit bypass exactly once. */
-const SKIP_HINT = 'Skip this check with --skip-preflight.';
-
 /**
- * Run {@link probeLocalPort} and either throw (refuse) or no-op (ok / skipped).
+ * Run {@link probeLocalPort} and either throw (refuse) or no-op (ok).
  *
  * Call this BEFORE minting a tunnel. That ordering is the feature: telemetry
  * measured 1,003 blocked-with-URL CLI runs, 55.5% of the third-party-tunnel
@@ -335,18 +223,14 @@ const SKIP_HINT = 'Skip this check with --skip-preflight.';
  * spend happen before the Lambda ever discovers the target is dead. A dev
  * server that is not running is the single most likely local-environment mistake, and
  * this is the only place it can be caught for free.
- *
- * `skipPreflight: true` is a pure no-op with ZERO connection attempts.
  */
 export async function assertLocalPortListening(
   host: LoopbackHost | string,
   port: number,
-  opts: { skipPreflight?: boolean; environmentName?: string },
+  opts: { environmentName?: string },
   _stderrFn: (line: string) => void,
   deps: LocalPortProbeDeps = {},
 ): Promise<void> {
-  if (opts.skipPreflight === true) return;
-
   const outcome = await probeLocalPort(host, port, deps);
   if (outcome.verdict === 'refuse') {
     throw ApiError.fromEnvelope({
@@ -354,13 +238,13 @@ export async function assertLocalPortListening(
         code: 'VALIDATION_ERROR',
         message:
           opts.environmentName !== undefined
-            ? `Nothing is listening on ${host}:${port} (environment "${opts.environmentName}"). Start your app or run with --skip-preflight.`
+            ? `Nothing is listening on ${host}:${port} (environment "${opts.environmentName}").`
             : `Nothing is listening on ${host}:${port}, so a tunnel run would fail after being billed.`,
         nextAction:
           opts.environmentName !== undefined
-            ? `Start your app on ${host}:${port} (environment "${opts.environmentName}") or run with --skip-preflight.`
+            ? `Start your app on ${host}:${port}, then run the command again.`
             : `Start your app on port ${port} first, or point the environment at the port it is actually ` +
-              `serving. ${SKIP_HINT}`,
+              'serving.',
         requestId: 'local',
         details: {
           field: 'local',

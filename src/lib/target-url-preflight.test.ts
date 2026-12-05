@@ -519,39 +519,24 @@ describe('probeTargetUrl — proxy downgrade is gated on the dispatcher, not the
 });
 
 describe('assertTargetUrlReachable — call-site integration', () => {
-  it('--skip-preflight issues zero network calls', async () => {
-    const dnsLookup = vi.fn();
-    const fetchImpl = vi.fn();
-    const stderrLines: string[] = [];
-    await assertTargetUrlReachable(
-      'https://dead.trycloudflare.com',
-      { skipPreflight: true },
-      { dnsLookup, fetchImpl: fetchImpl as unknown as typeof fetch, proxyActive: false },
-      line => stderrLines.push(line),
-    );
-    expect(dnsLookup).not.toHaveBeenCalled();
-    expect(fetchImpl).not.toHaveBeenCalled();
-    expect(stderrLines).toHaveLength(0);
-  });
-
-  it('throws a VALIDATION_ERROR (exit 5) naming --skip-preflight on a refuse verdict', async () => {
+  it('throws a VALIDATION_ERROR (exit 5) with no way to skip on a refuse verdict', async () => {
     const err = await assertTargetUrlReachable(
       'https://dead.trycloudflare.com',
-      {},
       { dnsLookup: dnsRejecting('ENOTFOUND'), proxyActive: false },
       () => undefined,
     ).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).code).toBe('VALIDATION_ERROR');
     expect((err as ApiError).exitCode).toBe(5);
-    expect((err as ApiError).nextAction).toContain('--skip-preflight');
-    expect((err as ApiError).message).toContain('--skip-preflight');
+    expect((err as ApiError).message).toBe(
+      '--target-url is not reachable: --target-url host "dead.trycloudflare.com" does not resolve (ENOTFOUND).',
+    );
+    expect(`${(err as ApiError).message} ${(err as ApiError).nextAction}`).not.toMatch(/skip/i);
   });
 
   it("throws exit 5 with reason 'target-protected' and both Vercel fixes for the login wall", async () => {
     const err = await assertTargetUrlReachable(
       PROTECTED_PREVIEW,
-      {},
       {
         dnsLookup: dnsResolving(),
         fetchImpl: fetchRedirectingTo(VERCEL_LOGIN_WALL),
@@ -570,27 +555,25 @@ describe('assertTargetUrlReachable — call-site integration', () => {
     expect((err as ApiError).nextAction).toContain(
       'x-vercel-protection-bypass=<secret>&x-vercel-set-bypass-cookie=true',
     );
-    expect((err as ApiError).nextAction).toContain('--skip-preflight');
+    expect((err as ApiError).nextAction).not.toMatch(/skip/i);
   });
 
   it('prints a [advisory] line (and does not throw) on a warn verdict', async () => {
     const stderrLines: string[] = [];
     await assertTargetUrlReachable(
       'https://example.com',
-      {},
       { dnsLookup: dnsResolving(), fetchImpl: fetchResolving(500), proxyActive: false },
       line => stderrLines.push(line),
     );
     expect(stderrLines).toHaveLength(1);
     expect(stderrLines[0]).toContain('[advisory]');
-    expect(stderrLines[0]).toContain('--skip-preflight');
+    expect(stderrLines[0]).not.toMatch(/skip/i);
   });
 
   it('is silent on an ok verdict', async () => {
     const stderrLines: string[] = [];
     await assertTargetUrlReachable(
       'https://example.com',
-      {},
       { dnsLookup: dnsResolving(), fetchImpl: fetchResolving(200), proxyActive: false },
       line => stderrLines.push(line),
     );

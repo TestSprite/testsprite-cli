@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Command } from 'commander';
 import { ApiError } from '../lib/errors.js';
-import { DRY_RUN_BANNER, resetDryRunBannerForTesting } from '../lib/client-factory.js';
+import { rememberProject } from '../lib/conversation/context.js';
 import { GLOBAL_OPTS_HINT } from '../lib/output.js';
 import { ShutdownController } from '../lib/interrupt.js';
 import { defaultSleep } from '../lib/poll-support.js';
@@ -199,11 +199,11 @@ describe('createTestCommand — surface', () => {
     expect(help).toContain('--dry-run');
   });
 
-  it('M3.3: run wait --help includes GLOBAL_OPTS_HINT', () => {
+  it('M3.3: run wait --help includes GLOBAL_OPTS_HINT, and no --dry-run of its own', () => {
     const wait = createRunCommand().commands.find(c => c.name() === 'wait')!;
     const help = captureHelp(wait);
     expect(help).toContain('testsprite --help');
-    expect(help).toContain('--dry-run');
+    expect(help).not.toContain('--dry-run');
   });
 
   it('M2 sweep: all remaining leaf subcommands include GLOBAL_OPTS_HINT', () => {
@@ -341,55 +341,6 @@ describe('runList', () => {
     expect(seen[0]).toContain('projectId=project_alice');
     expect(seen[0]).toContain('type=frontend');
     expect(seen[0]).not.toContain('status=');
-  });
-
-  it('--dry-run does not emit the banner when local validation fails (issue #360)', async () => {
-    // Repro: `testsprite test list --dry-run` (no --project) used to print
-    // "[dry-run] sample response — not from the server" before the
-    // VALIDATION_ERROR, because the banner fired at client construction
-    // while `requireProjectId` ran after. The banner is now lazy (first
-    // dry-run response), so only the error prints.
-    resetDryRunBannerForTesting();
-    const stderr: string[] = [];
-    await expect(
-      runList(
-        { profile: 'default', output: 'json', debug: false, dryRun: true },
-        {
-          env: {} as NodeJS.ProcessEnv,
-          stderr: line => stderr.push(line),
-          stdout: () => undefined,
-        },
-      ),
-    ).rejects.toMatchObject({
-      code: 'VALIDATION_ERROR',
-      exitCode: 5,
-      details: expect.objectContaining({ field: 'project' }),
-    });
-    expect(stderr.join('\n')).not.toContain(DRY_RUN_BANNER);
-  });
-
-  it('--dry-run emits the banner when the command produces a dry-run response', async () => {
-    // Happy path guard: with validation passing, the lazy banner still
-    // prints exactly once before the canned sample.
-    resetDryRunBannerForTesting();
-    const stderr: string[] = [];
-    const out: string[] = [];
-    await runList(
-      {
-        profile: 'default',
-        output: 'json',
-        debug: false,
-        dryRun: true,
-        projectId: 'project_alice',
-      },
-      {
-        env: {} as NodeJS.ProcessEnv,
-        stderr: line => stderr.push(line),
-        stdout: line => out.push(line),
-      },
-    );
-    expect(stderr.filter(l => l === DRY_RUN_BANNER)).toHaveLength(1);
-    expect(JSON.parse(out.join('\n'))).toHaveProperty('items');
   });
 
   it('uses TESTSPRITE_PROJECT_ID when --project is omitted', async () => {
@@ -843,30 +794,61 @@ describe('createTestCommand list — --cursor alias', () => {
   });
 });
 
-describe('createTestCommand list — required flag', () => {
-  it('rejects when --project is missing with VALIDATION_ERROR (not commander)', async () => {
+describe('createTestCommand list — which project', () => {
+  it('rejects with VALIDATION_ERROR (not commander) when no project is known', async () => {
     const { credentialsPath } = makeCreds();
-    const test = createTestCommand({ credentialsPath, env: {} as NodeJS.ProcessEnv });
+    const test = createTestCommand({
+      credentialsPath,
+      env: {} as NodeJS.ProcessEnv,
+      cwd: mkdtempSync(join(tmpdir(), 'ts-test-list-')),
+      git: () => ({ ok: false, stdout: '' }),
+    });
     disableExits(test);
-    // We deliberately removed `.requiredOption` so the local validator
-    // (`requireProjectId`) runs and throws the typed envelope. Commander's
-    // built-in "required option" error would surface as exit 1, breaking
-    // the CLI error spec §2 contract that "missing required field"
-    // is a `VALIDATION_ERROR` (exit 5).
+    // We deliberately removed `.requiredOption` so the shared project selector
+    // runs and throws the typed envelope, naming all three ways to choose a
+    // project. Commander's built-in "required option" error would surface as
+    // exit 1, breaking the CLI error spec §2 contract that "missing required
+    // field" is a `VALIDATION_ERROR` (exit 5).
     try {
       await test.parseAsync(['list'], { from: 'user' });
-      expect.unreachable('expected ApiError');
+      expect.unreachable('expected CLIError');
     } catch (err) {
-      const apiErr = err as {
-        code?: string;
-        exitCode?: number;
-        details?: { field?: string; reason?: string };
-      };
-      expect(apiErr.code).toBe('VALIDATION_ERROR');
-      expect(apiErr.exitCode).toBe(5);
-      expect(apiErr.details?.field).toBe('project');
-      expect(apiErr.details?.reason).toContain('TESTSPRITE_PROJECT_ID');
+      const cliErr = err as { code?: string; exitCode?: number; message?: string };
+      expect(cliErr.code).toBe('VALIDATION_ERROR');
+      expect(cliErr.exitCode).toBe(5);
+      expect(cliErr.message).toContain('--project <id>');
+      expect(cliErr.message).toContain('TESTSPRITE_PROJECT_ID');
+      expect(cliErr.message).toContain('this folder remembers it');
     }
+  });
+
+  it("lists the folder's project when neither the flag nor the environment names one", async () => {
+    const { credentialsPath } = makeCreds();
+    const cwd = mkdtempSync(join(tmpdir(), 'ts-test-list-'));
+    rememberProject(cwd, 'project_folder');
+    const seen: string[] = [];
+    const stderr: string[] = [];
+    const test = createTestCommand({
+      credentialsPath,
+      env: {} as NodeJS.ProcessEnv,
+      cwd,
+      git: () => ({ ok: false, stdout: '' }),
+      fetchImpl: makeFetch(url => {
+        seen.push(url);
+        return url.endsWith('/projects/project_folder')
+          ? { body: { name: 'Checkout' } }
+          : { body: { items: [], nextToken: null } };
+      }),
+      stdout: () => {},
+      stderr: line => stderr.push(line),
+    });
+    disableExits(test);
+    await test.parseAsync(['list'], { from: 'user' });
+    expect(seen[0]).toMatch(/\/projects\/project_folder$/);
+    expect(seen[1]).toContain('projectId=project_folder');
+    expect(stderr).toContain(
+      'Project: Checkout (project_folder), the one last used in this folder; pass --project for another.',
+    );
   });
 });
 
@@ -1224,10 +1206,10 @@ describe('writeBatchJUnitReportIfRequested — testcase name precedence', () => 
 // M4 piece-2 — BE dependency authoring: --produces/--needs/--category
 // ---------------------------------------------------------------------------
 
-describe('native launch dashboard links', () => {
-  it.each([false, true])('prints only the server dashboard link for single=%s', async single => {
+describe('native launch portal links', () => {
+  it.each([false, true])('prints only the server portal link for single=%s', async single => {
     const link = 'https://portal.example.com/custom/run';
-    const h = projectHarness({ launch: projectRun({ dashboardUrl: link }) });
+    const h = projectHarness({ launch: projectRun({ portalUrl: link }) });
     if (single)
       await runTestRun(
         {
@@ -1255,12 +1237,12 @@ describe('native launch dashboard links', () => {
       );
     expect(h.stdout.join('\n').split('\n')).toEqual([
       'Run exec_abc  https://example.com  (1 test)',
-      `  Dashboard: ${link}`,
+      `  portalUrl: ${link}`,
       'testsprite run wait exec_abc',
     ]);
   });
-  it.each([undefined])('does not manufacture an absent dashboard=%s', async dashboardUrl => {
-    const h = projectHarness({ launch: projectRun({ dashboardUrl }) });
+  it.each([undefined])('does not manufacture an absent portalUrl=%s', async portalUrl => {
+    const h = projectHarness({ launch: projectRun({ portalUrl }) });
     await runTestRun(
       {
         profile: 'default',
@@ -1272,12 +1254,12 @@ describe('native launch dashboard links', () => {
       },
       h.deps,
     );
-    expect(h.stdout.join('\n')).not.toMatch(/dashboard/i);
+    expect(h.stdout.join('\n')).not.toMatch(/portalUrl/i);
     expect(h.stdout.join('\n')).not.toContain('undefined');
   });
   it('keeps the server link inside the native run receipt in JSON', async () => {
     const h = projectHarness({
-      launch: projectRun({ dashboardUrl: 'https://portal.example/run' }),
+      launch: projectRun({ portalUrl: 'https://portal.example/run' }),
     });
     await runTestRun(
       {
@@ -1291,7 +1273,7 @@ describe('native launch dashboard links', () => {
       h.deps,
     );
     expect(JSON.parse(h.stdout.join('\n'))).toMatchObject({
-      runs: [{ runId: 'exec_abc', dashboardUrl: 'https://portal.example/run' }],
+      runs: [{ runId: 'exec_abc', portalUrl: 'https://portal.example/run' }],
     });
   });
 });

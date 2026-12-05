@@ -262,7 +262,7 @@ describe('resultApi', () => {
         created: '2026-11-10T08:00:00.000Z',
         modified: '2026-11-10T08:02:00.000Z',
         targetUrl: 'https://staging.example.com',
-        dashboardUrl: 'https://www.testsprite.com/dashboard-v3/runs/e1',
+        portalUrl: 'https://www.testsprite.com/dashboard-v3/runs/e1',
       };
       const { api } = apiAnswering({
         run,
@@ -292,7 +292,7 @@ describe('resultApi', () => {
         created: null,
         modified: null,
         targetUrl: null,
-        dashboardUrl: null,
+        portalUrl: null,
       });
     });
 

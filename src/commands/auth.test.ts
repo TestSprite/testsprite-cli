@@ -481,39 +481,6 @@ describe('runConfigure', () => {
     expect(readProfile('default', { path: credentialsPath })).toBeUndefined();
   });
 
-  it('rejects a malformed dry-run endpoint before emitting dry-run output', async () => {
-    const { capture, deps } = makeCapture();
-    const fetchImpl = vi.fn();
-
-    await expect(
-      runConfigure(
-        {
-          profile: 'default',
-          output: 'json',
-          debug: false,
-          fromEnv: false,
-          dryRun: true,
-          endpointUrl: 'not-a-url',
-        },
-        {
-          ...deps,
-          env: {},
-          credentialsPath,
-          fetchImpl: fetchImpl as unknown as AuthDeps['fetchImpl'],
-        },
-      ),
-    ).rejects.toMatchObject({
-      code: 'VALIDATION_ERROR',
-      exitCode: 5,
-      details: { field: 'endpoint-url' },
-    });
-
-    expect(fetchImpl).not.toHaveBeenCalled();
-    expect(readProfile('default', { path: credentialsPath })).toBeUndefined();
-    expect(capture.stderr.join('\n')).not.toContain('[dry-run]');
-    expect(capture.stdout).toEqual([]);
-  });
-
   it('prompts only for the API key (never the endpoint) and defaults to prod', async () => {
     const { capture, deps } = makeCapture();
     // Prompt object exposes ONLY `secret`. If runConfigure tried to prompt for
@@ -803,7 +770,7 @@ describe('runConfigure', () => {
         fetchImpl: meOkFetch,
       },
     );
-    expect(capture.stderr.join('\n')).not.toContain('agent install');
+    expect(capture.stderr.join('\n')).not.toContain('skills install');
   });
 
   it('piece-3 — json mode success does NOT emit the agent-install tip', async () => {
@@ -817,21 +784,7 @@ describe('runConfigure', () => {
         fetchImpl: meOkFetch,
       },
     );
-    expect(capture.stderr.join('\n')).not.toContain('agent install');
-  });
-
-  it('piece-3 — dry-run does NOT emit the agent-install tip', async () => {
-    const { capture, deps } = makeCapture();
-    await runConfigure(
-      { profile: 'default', output: 'text', debug: false, fromEnv: true, dryRun: true },
-      {
-        ...deps,
-        env: { TESTSPRITE_API_KEY: 'sk-user-good' },
-        credentialsPath,
-        fetchImpl: meOkFetch,
-      },
-    );
-    expect(capture.stderr.join('\n')).not.toContain('agent install');
+    expect(capture.stderr.join('\n')).not.toContain('skills install');
   });
 
   it('piece-3 — key-rejected path does NOT emit the agent-install tip', async () => {
@@ -864,7 +817,7 @@ describe('runConfigure', () => {
       ),
     ).rejects.toBeInstanceOf(CLIError);
 
-    expect(capture.stderr.join('\n')).not.toContain('agent install');
+    expect(capture.stderr.join('\n')).not.toContain('skills install');
   });
 
   // Regression (2026-05-25): auth configure inherits existing profile apiUrl
@@ -1494,20 +1447,6 @@ describe('runWhoami', () => {
     expect(parsed.org).toEqual({ id: 'org_1', name: 'Acme Corp', role: 'owner' });
   });
 
-  it('dry-run: whitespace-only TESTSPRITE_API_URL falls through to prod default endpoint', async () => {
-    const { capture, deps } = makeCapture();
-    await runWhoami(
-      { profile: 'default', output: 'text', debug: false, dryRun: true },
-      {
-        ...deps,
-        env: { TESTSPRITE_API_URL: '   ' },
-        credentialsPath,
-      },
-    );
-    const out = capture.stdout.join('\n');
-    expect(out).toContain('endpoint: https://api.testsprite.com');
-  });
-
   it('L1788: text output includes the resolved endpoint URL', async () => {
     writeProfile(
       'default',
@@ -1747,7 +1686,7 @@ describe('runLogout', () => {
     writeProfile('dev', { apiKey: 'sk-user-dev' }, { path: credentialsPath });
     const { capture, deps } = makeCapture();
     await runLogout(
-      { profile: 'default', output: 'text', debug: false },
+      { profile: 'default', output: 'text', debug: false, confirm: true },
       { ...deps, credentialsPath },
     );
     expect(readProfile('default', { path: credentialsPath })).toBeUndefined();
@@ -1758,10 +1697,43 @@ describe('runLogout', () => {
   it('reports no_credentials when the profile is not present', async () => {
     const { capture, deps } = makeCapture();
     await runLogout(
-      { profile: 'default', output: 'text', debug: false },
+      { profile: 'default', output: 'text', debug: false, confirm: true },
       { ...deps, credentialsPath },
     );
     expect(capture.stdout.join('\n')).toContain('No credentials stored');
+  });
+});
+
+describe('auth remove needs --confirm', () => {
+  it('refuses without it (exit 5) and leaves the profile in place', async () => {
+    writeProfile('default', { apiKey: 'sk-user-min' }, { path: credentialsPath });
+    const { capture, deps } = makeCapture();
+    await expect(
+      runLogout(
+        { profile: 'default', output: 'text', debug: false, confirm: false },
+        { ...deps, credentialsPath },
+      ),
+    ).rejects.toMatchObject({
+      code: 'VALIDATION_ERROR',
+      exitCode: 5,
+      message: 'Refusing to remove the stored API key without --confirm.',
+      details: { field: 'confirm', reason: 'required for destructive operation' },
+    });
+    expect(readProfile('default', { path: credentialsPath })).toBeDefined();
+    expect(capture.stdout).toEqual([]);
+  });
+
+  it('the command refuses a bare `auth remove` the same way', async () => {
+    writeProfile('default', { apiKey: 'sk-user-min' }, { path: credentialsPath });
+    const { deps } = makeCapture();
+    const auth = createAuthCommand({ ...deps, credentialsPath });
+    auth.exitOverride();
+    auth.commands.forEach(c => c.exitOverride());
+    await expect(auth.parseAsync(['remove'], { from: 'user' })).rejects.toMatchObject({
+      code: 'VALIDATION_ERROR',
+      exitCode: 5,
+    });
+    expect(readProfile('default', { path: credentialsPath })).toBeDefined();
   });
 });
 
@@ -1790,7 +1762,7 @@ describe('createAuthCommand wiring', () => {
     const auth = createAuthCommand({ ...deps, credentialsPath });
     auth.exitOverride();
     auth.commands.forEach(c => c.exitOverride());
-    await auth.parseAsync(['remove'], { from: 'user' });
+    await auth.parseAsync(['remove', '--confirm'], { from: 'user' });
     expect(readProfile('default', { path: credentialsPath })).toBeUndefined();
   });
 

@@ -3,13 +3,12 @@
  *
  * Exercises the real built binary (`dist/index.js`) so the `preAction` hook
  * wiring in `src/index.ts` is verified end-to-end: command-path extraction,
- * global-option plumbing (output / dry-run / profile), credential lookup, and
+ * option plumbing (output / dry-run / profile), credential lookup, and
  * cwd-based skill detection.
  *
  * The hint is emitted in the preAction hook BEFORE any network call, so the
  * "configured + skill absent" cases assert the hint on stderr and ignore the
- * (non-zero) exit from the unreachable endpoint. The dry-run case is fully
- * offline.
+ * (non-zero) exit from the unreachable endpoint.
  *
  * Run via: `npm run test:e2e` (builds first). Excluded from `npm test`.
  */
@@ -126,13 +125,29 @@ describe('skill nudge — configured caller, skill absent', () => {
 });
 
 describe('skill nudge — suppression gates', () => {
-  it('is silent under --dry-run (offline, exit 0)', () => {
-    const proj = freshDir('ts-nudge-proj-');
-    const home = homeWithCreds();
-    const result = runCli(['--dry-run', 'auth', 'status'], { cwd: proj, home });
-    expect(result.status).toBe(0);
-    expect(result.stderr).not.toContain(WARN_SUBSTR);
-  });
+  it(
+    'is silent under --dry-run: a preview is not the verify loop',
+    () => {
+      const proj = freshDir('ts-nudge-proj-');
+      const home = homeWithCreds();
+      // The preview itself fails against the dead endpoint; only the nudge is under test.
+      const result = runCli(
+        [
+          'run',
+          'test_nudge',
+          '--dry-run',
+          '--endpoint-url',
+          DEAD_ENDPOINT,
+          '--request-timeout',
+          '1',
+        ],
+        { cwd: proj, home },
+      );
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).not.toContain(WARN_SUBSTR);
+    },
+    NETWORK_TIMEOUT_MS,
+  );
 
   it(
     'is silent when the skill is already installed in the project',

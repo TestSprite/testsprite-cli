@@ -666,18 +666,6 @@ describe('HttpClient — connection reset while reading a 200 body', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
-  it('retries a write that carries an Idempotency-Key', async () => {
-    const fetchImpl = vi
-      .fn()
-      .mockResolvedValueOnce(resetResponse())
-      .mockResolvedValueOnce(jsonResponse({ id: 'proj_1' }));
-    const client = makeClient(fetchImpl as unknown as typeof fetch);
-    await expect(
-      client.post('/projects', { body: { name: 'x' }, headers: { 'Idempotency-Key': 'op_1' } }),
-    ).resolves.toEqual({ id: 'proj_1' });
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
-  });
-
   it('does not replay a keyless write: one attempt, UNAVAILABLE (exit 10) with a transport message', async () => {
     const fetchImpl = vi.fn(async () => resetResponse());
     const client = makeClient(fetchImpl as unknown as typeof fetch);
@@ -883,20 +871,6 @@ describe('HttpClient error mapping', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
-  it('retries transport errors for writes with an idempotency key', async () => {
-    const fetchImpl = vi.fn(async () => {
-      throw new Error('ECONNRESET');
-    });
-    const client = makeClient(fetchImpl as unknown as typeof fetch);
-    await expect(
-      client.post('/projects', {
-        body: { name: 'Checkout' },
-        headers: { 'Idempotency-Key': 'op_123' },
-      }),
-    ).rejects.toBeInstanceOf(TransportError);
-    expect(fetchImpl).toHaveBeenCalledTimes(4);
-  });
-
   it.each([
     [500, 'INTERNAL', 1],
     [503, 'UNAVAILABLE', 10],
@@ -937,24 +911,6 @@ describe('HttpClient error mapping', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(4);
   });
 
-  it.each([
-    [500, 'INTERNAL', 2],
-    [503, 'UNAVAILABLE', 4],
-  ] as const)(
-    'retries a %d envelope for writes with an idempotency key',
-    async (status, code, calls) => {
-      const fetchImpl = vi.fn(async () => errorEnvelopeResponse(status, code));
-      const client = makeClient(fetchImpl as unknown as typeof fetch);
-      await expect(
-        client.post('/projects', {
-          body: { name: 'Checkout' },
-          headers: { 'Idempotency-Key': 'op_123' },
-        }),
-      ).rejects.toMatchObject({ code });
-      expect(fetchImpl).toHaveBeenCalledTimes(calls);
-    },
-  );
-
   it('still retries a 429 for keyless writes', async () => {
     const fetchImpl = vi.fn(async () => errorEnvelopeResponse(429, 'RATE_LIMITED'));
     const client = makeClient(fetchImpl as unknown as typeof fetch);
@@ -963,6 +919,25 @@ describe('HttpClient error mapping', () => {
     });
     expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
+
+  it.each([
+    [500, 'RATE_LIMITED'],
+    [503, 'CONFLICT'],
+  ] as const)(
+    'sends a write once on a %d whose envelope names %s, and still retries a read',
+    async (status, code) => {
+      const fetchImpl = vi.fn(async () => errorEnvelopeResponse(status, code));
+      const client = makeClient(fetchImpl as unknown as typeof fetch);
+      await expect(client.post('/schedules', { body: { name: 'Nightly' } })).rejects.toMatchObject({
+        code,
+        httpStatus: status,
+      });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      fetchImpl.mockClear();
+      await expect(client.get('/schedules')).rejects.toMatchObject({ code });
+      expect(fetchImpl.mock.calls.length).toBeGreaterThan(1);
+    },
+  );
 
   it('does not retry AbortError', async () => {
     const fetchImpl = vi.fn(async () => {
@@ -1058,18 +1033,6 @@ describe('HttpClient transport-edge statuses', () => {
       expect(fetchImpl).toHaveBeenCalledTimes(method === 'GET' ? 4 : 1);
     },
   );
-
-  it('retries bare transport-edge responses for writes with an idempotency key', async () => {
-    const fetchImpl = vi.fn(async () => new Response('proxy gateway html', { status: 502 }));
-    const client = makeClient(fetchImpl as unknown as typeof fetch);
-    await expect(
-      client.post('/projects', {
-        body: { name: 'Checkout' },
-        headers: { 'idempotency-key': 'op_123' },
-      }),
-    ).rejects.toBeInstanceOf(TransportError);
-    expect(fetchImpl).toHaveBeenCalledTimes(4);
-  });
 
   it('502 carrying our envelope still maps to its catalog code', async () => {
     const body = {

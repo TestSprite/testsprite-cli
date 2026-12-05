@@ -96,41 +96,39 @@ describe('RUN_RESPONSE_SCHEMA', () => {
     }
   });
 
-  // The three cases below pin the whole `dashboardUrl` contract at the parse
+  // The three cases below pin the whole `portalUrl` contract at the parse
   // boundary — the only place it can be broken invisibly, since the command
   // tests build `RunResponse` objects by hand and never cross this schema.
-  it('leaves an omitted dashboardUrl as an ABSENT key, not a materialized null (keeps the client fallback alive)', () => {
+  it('leaves an omitted portalUrl as an ABSENT key, not a materialized null', () => {
     const parsed = v.safeParse(RUN_RESPONSE_SCHEMA, { ...VALID_RUN });
     expect(parsed.success).toBe(true);
     if (parsed.success) {
-      // `withRunDashboardUrl` branches on `'dashboardUrl' in run`: an absent key
-      // means "this backend sends no link, compute one myself". Switching the
-      // schema default from `undefined` to `null` (matching the fields above)
-      // would make this key always present and turn that fallback into dead
-      // code for every older backend.
-      expect('dashboardUrl' in parsed.output).toBe(false);
-      expect(Object.keys(parsed.output)).not.toContain('dashboardUrl');
+      // An absent key means the server sent no link, and `--output json` passes
+      // the run through unchanged. Switching the schema default from `undefined`
+      // to `null` (matching the fields above) would materialize the key on every run.
+      expect('portalUrl' in parsed.output).toBe(false);
+      expect(Object.keys(parsed.output)).not.toContain('portalUrl');
     }
   });
 
-  it('accepts dashboardUrl: null without failing validation (a null must never take down `run wait`)', () => {
-    const parsed = v.safeParse(RUN_RESPONSE_SCHEMA, { ...VALID_RUN, dashboardUrl: null });
+  it('accepts portalUrl: null without failing validation (a null must never take down `run wait`)', () => {
+    const parsed = v.safeParse(RUN_RESPONSE_SCHEMA, { ...VALID_RUN, portalUrl: null });
     expect(parsed.success).toBe(true);
     if (parsed.success) {
       // Preserved as null, not coerced: the default applies to an ABSENT key
       // only. Consumers normalize (a null suppresses the link and does NOT
       // substitute the client guess).
-      expect('dashboardUrl' in parsed.output).toBe(true);
-      expect(parsed.output.dashboardUrl).toBeNull();
+      expect('portalUrl' in parsed.output).toBe(true);
+      expect(parsed.output.portalUrl).toBeNull();
     }
   });
 
-  it('accepts and preserves a server-sent dashboardUrl string', () => {
-    const link = 'https://portal.example.com/dashboard-v3/o/org_1/projects/p_1/test-cases/test_1';
-    const parsed = v.safeParse(RUN_RESPONSE_SCHEMA, { ...VALID_RUN, dashboardUrl: link });
+  it('accepts and preserves a server-sent portalUrl string', () => {
+    const link = 'https://portal.example.com/dashboard-v3/o/org_1/projects/p_1/execution/e_1';
+    const parsed = v.safeParse(RUN_RESPONSE_SCHEMA, { ...VALID_RUN, portalUrl: link });
     expect(parsed.success).toBe(true);
     if (parsed.success) {
-      expect(parsed.output.dashboardUrl).toBe(link);
+      expect(parsed.output.portalUrl).toBe(link);
     }
   });
 });
@@ -190,18 +188,14 @@ describe('TRIGGER_RUN_RESPONSE_SCHEMA', () => {
     expect(parsed.success).toBe(true);
   });
 
-  it('carries the server-built portal links through, typed', () => {
+  it('carries the server-built portal link through, typed', () => {
     const parsed = v.safeParse(TRIGGER_RUN_RESPONSE_SCHEMA, {
       ...QUEUED,
-      dashboardUrl: 'https://portal.example.com/dashboard-v3/o/org/projects/p/test-cases/c',
-      executionUrl: 'https://portal.example.com/dashboard-v3/o/org/projects/p/execution/e',
+      portalUrl: 'https://portal.example.com/dashboard-v3/o/org/projects/p/execution/e',
     });
     expect(parsed.success).toBe(true);
     if (!parsed.success) return;
-    expect(parsed.output.dashboardUrl).toBe(
-      'https://portal.example.com/dashboard-v3/o/org/projects/p/test-cases/c',
-    );
-    expect(parsed.output.executionUrl).toBe(
+    expect(parsed.output.portalUrl).toBe(
       'https://portal.example.com/dashboard-v3/o/org/projects/p/execution/e',
     );
   });
@@ -210,12 +204,11 @@ describe('TRIGGER_RUN_RESPONSE_SCHEMA', () => {
     const absent = v.safeParse(TRIGGER_RUN_RESPONSE_SCHEMA, QUEUED);
     expect(absent.success).toBe(true);
     if (absent.success) {
-      expect('dashboardUrl' in absent.output).toBe(false);
-      expect('executionUrl' in absent.output).toBe(false);
+      expect('portalUrl' in absent.output).toBe(false);
     }
     // The server contract is omit-not-null; a null would be a server bug and
     // must not slip through as "no link".
-    const nulled = v.safeParse(TRIGGER_RUN_RESPONSE_SCHEMA, { ...QUEUED, dashboardUrl: null });
+    const nulled = v.safeParse(TRIGGER_RUN_RESPONSE_SCHEMA, { ...QUEUED, portalUrl: null });
     expect(nulled.success).toBe(false);
   });
 });
@@ -268,7 +261,7 @@ describe('ME_IDENTITY_SCHEMA', () => {
   });
 });
 
-describe('BATCH_RUN_FRESH_RESPONSE_SCHEMA — project-level dashboardUrl contract', () => {
+describe('BATCH_RUN_FRESH_RESPONSE_SCHEMA — project-level portalUrl contract', () => {
   const VALID_BATCH = {
     accepted: [{ testId: 't1', resultId: 'r1', enqueuedAt: '2026-09-02T00:00:00.000Z' }],
     conflicts: [],
@@ -277,29 +270,29 @@ describe('BATCH_RUN_FRESH_RESPONSE_SCHEMA — project-level dashboardUrl contrac
     skippedIntegration: [],
   };
 
-  it('leaves an omitted dashboardUrl as an ABSENT key (older backend / V2 engine → client template)', () => {
+  it('leaves an omitted portalUrl as an ABSENT key (older backend)', () => {
     const parsed = v.safeParse(BATCH_RUN_FRESH_RESPONSE_SCHEMA, VALID_BATCH);
     expect(parsed.success).toBe(true);
-    if (parsed.success) expect('dashboardUrl' in parsed.output).toBe(false);
+    if (parsed.success) expect('portalUrl' in parsed.output).toBe(false);
   });
 
-  it('keeps dashboardUrl: null as a PRESENT key (server says: no correct page)', () => {
+  it('keeps portalUrl: null as a PRESENT key (server says: no correct page)', () => {
     const parsed = v.safeParse(BATCH_RUN_FRESH_RESPONSE_SCHEMA, {
       ...VALID_BATCH,
-      dashboardUrl: null,
+      portalUrl: null,
     });
     expect(parsed.success).toBe(true);
-    if (parsed.success) expect('dashboardUrl' in parsed.output).toBe(true);
+    if (parsed.success) expect('portalUrl' in parsed.output).toBe(true);
   });
 
-  it('passes a string dashboardUrl through verbatim', () => {
+  it('passes a string portalUrl through verbatim', () => {
     const parsed = v.safeParse(BATCH_RUN_FRESH_RESPONSE_SCHEMA, {
       ...VALID_BATCH,
-      dashboardUrl: 'https://portal.example.com/dashboard-v3/o/org-1/projects/p1',
+      portalUrl: 'https://portal.example.com/dashboard-v3/o/org-1/projects/p1',
     });
     expect(parsed.success).toBe(true);
     if (parsed.success)
-      expect(parsed.output.dashboardUrl).toBe(
+      expect(parsed.output.portalUrl).toBe(
         'https://portal.example.com/dashboard-v3/o/org-1/projects/p1',
       );
   });

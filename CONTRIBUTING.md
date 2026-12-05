@@ -80,7 +80,7 @@ Pre-decided policies, so proposals don't have to relitigate them:
   runtime dependency needs explicit maintainer sign-off **in the issue,
   before the PR**. Utility modules land only together with the consumer
   that uses them — standalone libraries are declined.
-- **`agent install` targets.** Shipped: `claude`, `antigravity`, `cursor`,
+- **`skills install` targets.** Shipped: `claude`, `antigravity`, `cursor`,
   `cline`, `codex`, `kiro`, `windsurf`, `copilot`. Accepted and in progress:
   `gemini`.
   A proposal for a new target needs (1) the editor's official rules/skill

@@ -37,12 +37,7 @@ import {
 import { promptText } from '../lib/prompt.js';
 import type { FetchImpl } from '../lib/http.js';
 import { readProfile } from '../lib/credentials.js';
-import {
-  ensureTestspriteIgnored,
-  checkTestspriteIgnored,
-  isInsideGitRepoAsync,
-  type GitUtilsDeps,
-} from '../lib/git-utils.js';
+import { ensureTestspriteIgnored, type GitUtilsDeps } from '../lib/git-utils.js';
 import { terminalSafeLine, terminalSafeWriter } from '../lib/terminal-text.js';
 
 /** Mirrors auth.ts's DEFAULT_API_URL (kept in sync; auth.ts owns the canonical value). */
@@ -85,7 +80,7 @@ type CommonOptions = FactoryCommonOptions;
 /**
  * InitDeps merges AuthDeps and AgentDeps. Because the `prompt` field differs
  * between them (`{secret: fn}` in AuthDeps vs a plain function in AgentDeps),
- * we compose manually and expose `agentPrompt` for the agent install step.
+ * we compose manually and expose `agentPrompt` for the skills install step.
  */
 export interface InitDeps {
   // Shared output/environment
@@ -104,7 +99,7 @@ export interface InitDeps {
   cwd?: string;
   fs?: AgentFs;
   isTTY?: boolean;
-  /** Injected for agent install prompt (plain function, not {secret: fn}) */
+  /** Injected for skills install prompt (plain function, not {secret: fn}) */
   agentPrompt?: (question: string) => Promise<string>;
 
   /** Injected fs/env for caller detection; defaults to the real repo under `cwd`. */
@@ -141,7 +136,7 @@ export interface InitSummary {
   env: string;
   email?: string;
   scopes: string[];
-  /** Credential persistence outcome; omitted for a dry-run preview. */
+  /** Credential persistence outcome. */
   credentials?: {
     persisted: boolean;
     source: ConfigureResult['source'] | 'flag';
@@ -210,7 +205,6 @@ function agentProvenance(
 function aggregateInstallAction(actions: string[]): string {
   if (actions.some(a => a === 'updated' || a === 'section-updated')) return 'updated';
   if (actions.some(a => a === 'written' || a === 'section-installed')) return 'installed';
-  if (actions.some(a => a === 'dry-run')) return 'dry-run';
   return 'skipped'; // all skipped / section-unchanged
 }
 
@@ -301,11 +295,11 @@ function emitAgentResolutionNotice(
 /** Whether `confirmDetectedTargets` will actually ask. */
 function shouldConfirmTargets(
   resolution: AgentResolution,
-  opts: { output?: string; yes?: boolean; dryRun?: boolean },
+  opts: { output?: string; yes?: boolean },
   isTTY: boolean,
 ): boolean {
   const fromDetection = resolution.source === 'env' || resolution.source === 'trace';
-  return fromDetection && isTTY && !opts.yes && !opts.dryRun && opts.output !== 'json';
+  return fromDetection && isTTY && !opts.yes && opts.output !== 'json';
 }
 
 const CONFIRM_TARGETS_MAX_ATTEMPTS = 3;
@@ -338,14 +332,14 @@ function buildGitignoreDeps(deps: InitDeps): GitUtilsDeps {
  *
  * Detection is a UNION of env and repo signals, so an ordinary repo carrying
  * `AGENTS.md` plus a couple of agent config roots resolves to five targets and
- * nine files — two of them shared, always-on rule files. `agent install`
+ * nine files — two of them shared, always-on rule files. `skills install`
  * already asks when it has to choose; setup asking too keeps the two commands
  * telling the same story.
  *
  * Returns the set to install, or `null` when the answer was `none` — the
  * prompt's equivalent of `--no-agent`. Asks nothing when `--agent` named it
  * (already explicit), on the fallback (one target, and the notice says so),
- * under `--yes`, under `--dry-run` (nothing is written), off a TTY, or in JSON
+ * under `--yes`, off a TTY, or in JSON
  * mode — a prompt there would corrupt the single-object stdout contract, the
  * same reason the API-key prompt is refused in that mode.
  *
@@ -355,7 +349,7 @@ function buildGitignoreDeps(deps: InitDeps): GitUtilsDeps {
  */
 async function confirmDetectedTargets(
   resolution: AgentResolution,
-  opts: { output?: string; yes?: boolean; dryRun?: boolean },
+  opts: { output?: string; yes?: boolean },
   isTTY: boolean,
   stderrFn: (line: string) => void,
   promptFn?: (question: string) => Promise<string>,
@@ -425,7 +419,7 @@ export async function runInit(opts: InitOptions, deps: InitDeps = {}): Promise<v
   // -------------------------------------------------------------------------
   // Which agents to install for: an explicit --agent, else whatever this repo
   // shows, else the fallback. Resolved before any output so every branch below
-  // (conflict warning, dry-run preview, real install) reports the same set.
+  // (conflict warning, real install) reports the same set.
   // -------------------------------------------------------------------------
   let resolution: AgentResolution | null = opts.noAgent
     ? null
@@ -458,9 +452,8 @@ export async function runInit(opts: InitOptions, deps: InitDeps = {}): Promise<v
     ? readProfile(opts.profile, { path: credentialsPath })?.apiKey
     : readProfile(opts.profile)?.apiKey;
   const skipWillApply = Boolean(opts.skipIfConfigured) && Boolean(savedKey) && !hasKeySource;
-  // Non-interactive guard: no TTY + no key source → exit 5. Skipped under
-  // --dry-run, which is documented to work without credentials or network.
-  if (!isTTY && !hasKeySource && !skipWillApply && !opts.dryRun) {
+  // Non-interactive guard: no TTY + no key source → exit 5.
+  if (!isTTY && !hasKeySource && !skipWillApply) {
     throw missingApiKeyError(
       'No API key available in non-interactive mode. ' +
         'Pass --api-key <key>, --from-env (reads TESTSPRITE_API_KEY), or run interactively.',
@@ -469,8 +462,8 @@ export async function runInit(opts: InitOptions, deps: InitDeps = {}): Promise<v
   }
   // JSON-output guard: an interactive secret prompt writes to stdout and would
   // corrupt init's single-JSON-object output contract. In --output json mode
-  // require a non-interactive key source. Skipped under --dry-run (never prompts).
-  if (opts.output === 'json' && !hasKeySource && !skipWillApply && !opts.dryRun) {
+  // require a non-interactive key source.
+  if (opts.output === 'json' && !hasKeySource && !skipWillApply) {
     throw new CLIError(
       'Interactive API-key prompt is unavailable in --output json mode (it would corrupt JSON stdout). ' +
         'Pass --api-key <key> or --from-env.',
@@ -504,69 +497,6 @@ export async function runInit(opts: InitOptions, deps: InitDeps = {}): Promise<v
       resolution = { ...resolution, targets: confirmed };
       if (willPrompt) stderrFn(`[info] installing skills for ${confirmed.join(', ')}`);
     }
-  }
-
-  // -------------------------------------------------------------------------
-  // Dry-run: zero network + zero FS writes; print preview only
-  // -------------------------------------------------------------------------
-  if (opts.dryRun) {
-    stderrFn('[dry-run] no writes or network calls — preview only');
-    stderrFn(
-      `[dry-run] would configure profile="${opts.profile}" (key source: ${
-        opts.apiKey
-          ? 'flag'
-          : opts.fromEnv
-            ? 'env'
-            : opts.skipIfConfigured
-              ? 'skip-if-configured'
-              : 'prompt'
-      })`,
-    );
-
-    if (resolution) {
-      // Delegate to runInstall's own dry-run for the file-listing preview.
-      // runInstall prints the would-write lines itself under dryRun.
-      await runInstall(
-        {
-          ...opts,
-          target: resolution.targets,
-          force: opts.force,
-          dir: opts.dir,
-        },
-        toAgentDeps(deps),
-      );
-    }
-
-    if (!opts.noGitignore) {
-      const projectDir = resolveProjectDir(opts, deps);
-      const gitignoreDeps = buildGitignoreDeps(deps);
-      if (await isInsideGitRepoAsync(projectDir, gitignoreDeps)) {
-        const isIgnored = await checkTestspriteIgnored(projectDir, gitignoreDeps);
-        if (!isIgnored) {
-          stderrFn('[dry-run] would ignore .testsprite/ in .gitignore');
-        }
-      }
-    }
-
-    const summary: InitSummary = {
-      profile: opts.profile,
-      apiUrl: resolveReportedEndpoint(opts, deps, stderrFn),
-      env: 'development',
-      scopes: [],
-      agent: resolution
-        ? {
-            target: resolution.targets[0]!,
-            targets: [...resolution.targets],
-            ...agentProvenance(resolution),
-            action: 'dry-run',
-            skills: [...DEFAULT_SKILLS],
-          }
-        : null,
-      status: 'initialized',
-    };
-
-    out.print(summary, renderInitText);
-    return;
   }
 
   // -------------------------------------------------------------------------
@@ -638,7 +568,7 @@ export async function runInit(opts: InitOptions, deps: InitDeps = {}): Promise<v
   // -------------------------------------------------------------------------
   // Step 2.5: Ensure .testsprite/ is ignored in .gitignore
   // -------------------------------------------------------------------------
-  // Runs before the agent install so a failing skill install (which re-throws)
+  // Runs before the skills install so a failing skill install (which re-throws)
   // cannot skip it after credentials were already saved. Never blocks setup.
   if (!opts.noGitignore) {
     try {
@@ -681,7 +611,7 @@ export async function runInit(opts: InitOptions, deps: InitDeps = {}): Promise<v
       } catch (err) {
         if (opts.debug) {
           const reason = err instanceof Error ? err.message : String(err);
-          stderrFn(`[debug] setup agent install output parse non-JSON: ${reason}`);
+          stderrFn(`[debug] setup skills install output parse non-JSON: ${reason}`);
         }
         // ignore non-JSON lines (shouldn't happen in json mode, but be safe)
       }
@@ -714,7 +644,7 @@ export async function runInit(opts: InitOptions, deps: InitDeps = {}): Promise<v
         : 'credentials are session-only (TESTSPRITE_API_KEY; not saved)';
       stderrFn(
         `[info] ${credentialStatus}; only the agent skill install failed — ` +
-          `re-run 'testsprite agent install --target ${resolution.targets.join(',')}' after fixing the path`,
+          `re-run 'testsprite skills install --target ${resolution.targets.join(',')}' after fixing the path`,
       );
       throw installErr;
     }
@@ -788,9 +718,9 @@ function renderInitText(data: unknown): string {
   }
   lines.push('');
   // An agent session already open when the skills landed won't re-read
-  // them. `agent install` emits the same line on stderr; setup owns its summary,
+  // them. `skills install` emits the same line on stderr; setup owns its summary,
   // so it goes here. Only when bytes actually changed — `aggregateInstallAction`
-  // reports 'installed'/'updated' for that, 'dry-run'/'skipped' otherwise.
+  // reports 'installed'/'updated' for that, 'skipped' otherwise.
   if (s.agent && (s.agent.action === 'installed' || s.agent.action === 'updated')) {
     lines.push(
       `  [hint] Reopen (or restart) your coding agent (${s.agent.target}) so it picks up the newly installed TestSprite skill(s).`,
@@ -798,11 +728,11 @@ function renderInitText(data: unknown): string {
     lines.push('');
   }
   lines.push('Next steps:');
-  lines.push('  # 1. Create your first project and say where it runs — prints a projectId');
-  lines.push('  testsprite project create --type frontend --name "My App"');
   lines.push(
-    '  testsprite project env create <projectId> --name default --url https://your-app.com',
+    '  # 1. Create your first project and say where it runs — this folder remembers the project',
   );
+  lines.push('  testsprite project create --type frontend --name "My App"');
+  lines.push('  testsprite project env create --name default --url https://your-app.com');
   lines.push('');
   if (s.agent) {
     lines.push(
@@ -811,16 +741,16 @@ function renderInitText(data: unknown): string {
     lines.push(
       "  #    or ask the project's agent directly, review what it proposes, then apply it:",
     );
-    lines.push('  testsprite plan --project <projectId>');
+    lines.push('  testsprite plan');
     lines.push('  testsprite apply');
     lines.push('');
     lines.push('  # 3. Run them (use the projectId from step 1):');
     lines.push('  testsprite run --project <projectId>');
     lines.push('');
     lines.push('  # Manage installed agent skills');
-    lines.push('  testsprite agent list');
+    lines.push('  testsprite skills list');
     lines.push(
-      '  testsprite agent install --target=<t>   # re-install or install additional targets',
+      '  testsprite skills install --target=<t>   # re-install or install additional targets',
     );
   } else {
     // Without a coding agent, this is the only place a new user learns that
@@ -829,17 +759,17 @@ function renderInitText(data: unknown): string {
       "  # 2. Ask the project's agent for your first tests, review what it proposes, then apply it:",
     );
     lines.push('  #    Backend project? Attach your API spec: --file ./openapi.yaml');
-    lines.push('  testsprite plan --project <projectId>');
+    lines.push('  testsprite plan');
     lines.push('  testsprite apply');
     lines.push('');
     lines.push('  # 3. Run them (use the projectId from step 1):');
     lines.push('  testsprite run --project <projectId>');
     lines.push(
-      '  # Tip: `testsprite agent install` sets up the onboarding skill for your coding agent',
+      '  # Tip: `testsprite skills install` sets up the onboarding skill for your coding agent',
     );
     lines.push('');
     lines.push('  # Manage installed agent skills');
-    lines.push('  testsprite agent list');
+    lines.push('  testsprite skills list');
   }
 
   return lines.join('\n');
@@ -859,7 +789,6 @@ function resolveCommonOptions(command: Command, env?: NodeJS.ProcessEnv): Common
     endpointUrl: globals.endpointUrl,
     debug: globals.debug ?? false,
     verbose: globals.verbose ?? false,
-    dryRun: globals.dryRun ?? false,
     requestTimeoutMs: parseRequestTimeoutFlag(globals.requestTimeout),
   };
 }

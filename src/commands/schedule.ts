@@ -1,18 +1,15 @@
-import { randomUUID } from 'node:crypto';
 import { Command } from 'commander';
 import {
-  emitDryRunBanner,
   makeHttpClient,
   parseRequestTimeoutFlag,
   type CommonOptions as FactoryCommonOptions,
 } from '../lib/client-factory.js';
 import { resolveProfileName } from '../lib/config.js';
-import { ApiError, InterruptError } from '../lib/errors.js';
+import { ApiError, InterruptError, writeOutcomeUnknown } from '../lib/errors.js';
 import type { FetchImpl, HttpClient } from '../lib/http.js';
 import { GLOBAL_OPTS_HINT, Output, resolveOutputMode, type OutputMode } from '../lib/output.js';
-import { formatScheduleFrequencyAdvisory, runsPerMonth } from '../lib/cron.js';
+import { formatScheduleFrequencyAdvisory } from '../lib/cron.js';
 import { renderTextTable, resolveTextColumns, type TextTableColumn } from '../lib/text-table.js';
-import { assertIdempotencyKey } from '../lib/validate.js';
 import { terminalSafeLine, terminalSafeWriter } from '../lib/terminal-text.js';
 
 /** A schedule as returned by the API. */
@@ -73,7 +70,6 @@ export interface CreateOptions extends CommonOptions {
   start?: string;
   end?: string;
   sendTo?: string;
-  idempotencyKey?: string;
 }
 
 interface CreateScheduleRequest {
@@ -90,15 +86,6 @@ interface CreateScheduleRequest {
 
 export interface CliCreateScheduleResponse {
   scheduleId: string;
-  /**
-   * Approximate credits ONE run of this schedule will consume, as calculated by
-   * the API from the target's live case count. `null` when it could not be
-   * determined, absent on an API that does not supply it.
-   *
-   * Per run rather than per month because the API knows the price of a run and
-   * this side knows how often the cron fires; neither knows both.
-   */
-  estimatedCreditsPerRun?: number | null;
   /**
    * Echoed back by a server that understands schedule environments — absent
    * entirely on one that doesn't. That absence (not a falsy value) is what
@@ -120,7 +107,6 @@ export interface UpdateOptions extends CommonOptions {
   sendTo?: string;
   pause?: boolean;
   resume?: boolean;
-  idempotencyKey?: string;
 }
 
 interface UpdateScheduleRequest {
@@ -137,7 +123,6 @@ interface UpdateScheduleRequest {
 export interface DeleteOptions extends CommonOptions {
   scheduleId: string;
   confirm?: boolean;
-  idempotencyKey?: string;
 }
 
 export interface CliDeleteScheduleResponse {
@@ -194,8 +179,6 @@ export async function runCreate(
   const out = makeOutput(opts.output, deps);
   const stderr = terminalSafeWriter(deps.stderr);
 
-  assertIdempotencyKey(opts.idempotencyKey);
-
   if (opts.name === undefined || opts.name.trim().length === 0) {
     throw localValidationError('--name is required and must not be empty');
   }
@@ -236,31 +219,8 @@ export async function runCreate(
     ...(opts.sendTo !== undefined ? { sendTo: opts.sendTo } : {}),
   };
 
-  const idempotencyKey = opts.idempotencyKey ?? `cli-sched-create-${randomUUID()}`;
-  if (opts.idempotencyKey === undefined && (opts.output === 'json' || opts.verbose || opts.debug)) {
-    stderr(`idempotency-key: ${idempotencyKey}`);
-  }
-
   // Printed before the request so it is visible even if the create then fails.
   stderr(formatScheduleFrequencyAdvisory(cron));
-
-  if (opts.dryRun) {
-    emitDryRunBanner(stderr);
-    // Carries a cost figure so the advisory below is exercised offline too.
-    // There is no real server round trip to confirm here, so the mode is
-    // synthesized straight from the flags being previewed, same as a
-    // compliant server would echo back.
-    const sample: CliCreateScheduleResponse = {
-      scheduleId: 'sch_dryrun_2026',
-      estimatedCreditsPerRun: 5,
-      ...(targetType === 'project'
-        ? { environment: environment ?? null, environmentMode: environment ? 'pinned' : 'inherit' }
-        : {}),
-    };
-    emitCostAdvisory(sample, cron, stderr);
-    out.print(sample, data => renderCreateScheduleText(data as CliCreateScheduleResponse));
-    return sample;
-  }
 
   const client = makeClient(opts, deps);
   if (environment !== undefined) {
@@ -268,14 +228,11 @@ export async function runCreate(
   }
   const created = await client.post<CliCreateScheduleResponse>('/schedules', {
     body,
-    headers: { 'idempotency-key': idempotencyKey },
   });
 
   if (targetType === 'project' && environment !== undefined) {
     await confirmCreateEnvironmentPin(created, environment, client);
   }
-
-  emitCostAdvisory(created, cron, stderr);
 
   out.print(created, data => renderCreateScheduleText(data as CliCreateScheduleResponse));
   return created;
@@ -296,58 +253,33 @@ async function confirmCreateEnvironmentPin(
   if (created.environmentMode === 'pinned' && created.environment === environment) return;
 
   let rolledBack = false;
+  let removalUnknown = false;
   try {
-    await client.delete(`/schedules/${encodeURIComponent(created.scheduleId)}`, {
-      headers: { 'idempotency-key': `cli-sched-create-rollback-${randomUUID()}` },
-    });
+    await client.delete(`/schedules/${encodeURIComponent(created.scheduleId)}`);
     rolledBack = true;
   } catch (err) {
     if (err instanceof InterruptError) throw err;
+    // The delete is sent once: with no answer it may still have applied.
+    removalUnknown = writeOutcomeUnknown(err);
   }
 
   throw unsupportedEnvironmentError(
     rolledBack
       ? `Schedule ${created.scheduleId} was created and then removed because this server did ` +
           'not apply the requested environment.'
-      : `Schedule ${created.scheduleId} was created without a confirmed environment pin, and ` +
+      : removalUnknown
+        ? `Schedule ${created.scheduleId} was created without a confirmed environment pin, and ` +
+          'the CLI could not confirm that it was removed; check testsprite schedule list, and ' +
+          `if it is still there remove it with: testsprite schedule delete ${created.scheduleId} --confirm`
+        : `Schedule ${created.scheduleId} was created without a confirmed environment pin, and ` +
           'the CLI could not remove it; remove it with: ' +
           `testsprite schedule delete ${created.scheduleId} --confirm`,
-    { scheduleId: created.scheduleId, rolledBack },
+    {
+      scheduleId: created.scheduleId,
+      rolledBack,
+      ...(removalUnknown ? { rollbackUnconfirmed: true } : {}),
+    },
   );
-}
-
-/**
- * Cost advisory for a schedule that was just created.
- *
- * Silent unless the API priced the run — the rates are not exposed, so no figure
- * is invented here. The monthly total is the per-run price times the cron's
- * frequency, and is omitted for an expression this side cannot read.
- */
-function emitCostAdvisory(
-  response: CliCreateScheduleResponse,
-  cron: string,
-  stderr: (line: string) => void,
-): void {
-  const perRun = response.estimatedCreditsPerRun;
-  if (typeof perRun !== 'number') return;
-
-  const runs = runsPerMonth(cron);
-  const monthly = runs === null ? '' : `, ~${formatMonthly(perRun * runs)} credits/month`;
-  stderr(
-    `Estimated cost: ~${formatPerRun(perRun)} credits/run${monthly}, ` +
-      "based on the target's current case count.",
-  );
-}
-
-/** Kept to 2 decimals: rounding a per-run price to whole credits stops the monthly total beside it from multiplying out. */
-function formatPerRun(value: number): string {
-  return String(Number(value.toFixed(2)));
-}
-
-/** Whole credits read better for a total; keep decimals only where rounding would say zero. */
-function formatMonthly(value: number): string {
-  if (value >= 1) return String(Math.round(value));
-  return String(Number(value.toFixed(2)));
 }
 
 // ---------------------------------------------------------------------------
@@ -360,8 +292,6 @@ export async function runUpdate(
 ): Promise<CliSchedule> {
   const out = makeOutput(opts.output, deps);
   const stderr = terminalSafeWriter(deps.stderr);
-
-  assertIdempotencyKey(opts.idempotencyKey);
 
   if (opts.pause && opts.resume) {
     throw localValidationError('--pause and --resume cannot be combined');
@@ -384,11 +314,6 @@ export async function runUpdate(
     throw localValidationError('nothing to update — pass at least one field, --pause or --resume');
   }
 
-  const idempotencyKey = opts.idempotencyKey ?? `cli-sched-update-${randomUUID()}`;
-  if (opts.idempotencyKey === undefined && (opts.output === 'json' || opts.verbose || opts.debug)) {
-    stderr(`idempotency-key: ${idempotencyKey}`);
-  }
-
   // Same advisory create prints, for the same reason: retiming a daily schedule
   // to `* * * * *` is the same order-of-magnitude mistake as creating one that
   // way, on an existing schedule and for the same bill. Printed before the
@@ -398,12 +323,12 @@ export async function runUpdate(
   }
 
   const client = makeClient(opts, deps);
-  if (environment !== undefined && !opts.dryRun) {
+  if (environment !== undefined) {
     await checkScheduleEnvironmentSupport(client, opts.scheduleId);
   }
   const updated = await client.patch<CliSchedule>(
     `/schedules/${encodeURIComponent(opts.scheduleId)}`,
-    { body, headers: { 'idempotency-key': idempotencyKey } },
+    { body },
   );
 
   // `--env` on update pins an existing schedule. An old server drops the
@@ -441,34 +366,24 @@ export async function runDelete(
   deps: ScheduleDeps = {},
 ): Promise<CliDeleteScheduleResponse> {
   const out = makeOutput(opts.output, deps);
-  const stderr = terminalSafeWriter(deps.stderr);
 
-  assertIdempotencyKey(opts.idempotencyKey);
-
-  if (!opts.confirm && !opts.dryRun) {
+  if (!opts.confirm) {
     throw ApiError.fromEnvelope({
       error: {
         code: 'VALIDATION_ERROR',
         message: 'Refusing to delete without --confirm.',
         nextAction:
           'This removes the schedule and stops it firing; past runs are kept but no longer ' +
-          'listed under it (no restore window). Re-run with --confirm ' +
-          '(--dry-run also works without it).',
+          'listed under it (no restore window). Re-run with --confirm.',
         requestId: 'local',
         details: { field: 'confirm', reason: 'required for destructive operation' },
       },
     });
   }
 
-  const idempotencyKey = opts.idempotencyKey ?? `cli-sched-delete-${randomUUID()}`;
-  if (opts.idempotencyKey === undefined && (opts.output === 'json' || opts.verbose || opts.debug)) {
-    stderr(`idempotency-key: ${idempotencyKey}`);
-  }
-
   const client = makeClient(opts, deps);
   const deleted = await client.delete<CliDeleteScheduleResponse>(
     `/schedules/${encodeURIComponent(opts.scheduleId)}`,
-    { headers: { 'idempotency-key': idempotencyKey } },
   );
 
   out.print(
@@ -748,10 +663,10 @@ export function createScheduleCommand(deps: ScheduleDeps = {}): Command {
         '  3  auth error\n' +
         '  4  target not found\n' +
         '  5  validation error (e.g., missing --cron)\n' +
-        '  6  idempotency conflict\n' +
         '  7  schedules are not available on this account, or (with --env) the server does ' +
         'not support schedule environments yet\n' +
-        ' 10  transport/network failure (UNAVAILABLE) — retry the command\n' +
+        ' 10  transport/network failure (UNAVAILABLE). The schedule may have been created:\n' +
+        '     check testsprite schedule list before you run this again\n' +
         ' 13  not available on your plan, or the plan limit is reached',
     )
     .option('--name <name>', 'schedule name (required)')
@@ -771,7 +686,6 @@ export function createScheduleCommand(deps: ScheduleDeps = {}): Command {
     .option('--start <iso>', 'ISO 8601 start instant (default: a few minutes from now)')
     .option('--end <iso>', 'ISO 8601 end instant (default: open-ended)')
     .option('--send-to <emails>', 'comma-separated notification recipients')
-    .option('--idempotency-key <key>', 'reuse to retry a create safely')
     .addHelpText('after', GLOBAL_OPTS_HINT)
     .action(async (cmdOpts: Record<string, string | undefined>, command: Command) => {
       await runCreate(
@@ -786,7 +700,6 @@ export function createScheduleCommand(deps: ScheduleDeps = {}): Command {
           start: cmdOpts.start,
           end: cmdOpts.end,
           sendTo: cmdOpts.sendTo,
-          idempotencyKey: cmdOpts.idempotencyKey,
         },
         deps,
       );
@@ -802,10 +715,10 @@ export function createScheduleCommand(deps: ScheduleDeps = {}): Command {
         '  3  auth error\n' +
         '  4  not found\n' +
         '  5  validation error (e.g., no fields given)\n' +
-        '  6  idempotency conflict\n' +
         '  7  schedules are not available on this account, or (with --env) the server does ' +
         'not support schedule environments yet\n' +
-        ' 10  transport/network failure (UNAVAILABLE) — retry the command\n' +
+        ' 10  transport/network failure (UNAVAILABLE). The change may have been applied:\n' +
+        '     check testsprite schedule list before you run this again\n' +
         ' 13  not available on your plan',
     )
     .option('--name <name>', 'new schedule name')
@@ -824,7 +737,6 @@ export function createScheduleCommand(deps: ScheduleDeps = {}): Command {
     .option('--send-to <emails>', 'comma-separated notification recipients')
     .option('--pause', 'stop the schedule from running')
     .option('--resume', 'let the schedule run again')
-    .option('--idempotency-key <key>', 'reuse to retry an update safely')
     .addHelpText('after', GLOBAL_OPTS_HINT)
     .action(
       async (
@@ -845,7 +757,6 @@ export function createScheduleCommand(deps: ScheduleDeps = {}): Command {
             sendTo: cmdOpts.sendTo as string | undefined,
             pause: cmdOpts.pause === true,
             resume: cmdOpts.resume === true,
-            idempotencyKey: cmdOpts.idempotencyKey as string | undefined,
           },
           deps,
         );
@@ -863,31 +774,23 @@ export function createScheduleCommand(deps: ScheduleDeps = {}): Command {
         '  3  auth error\n' +
         '  4  not found\n' +
         '  5  validation error (e.g., missing --confirm)\n' +
-        '  6  idempotency conflict\n' +
         '  7  schedules are not available on this account\n' +
-        ' 10  transport/network failure (UNAVAILABLE) — retry the command\n' +
+        ' 10  transport/network failure (UNAVAILABLE). The change may have been applied:\n' +
+        '     check testsprite schedule list before you run this again\n' +
         ' 13  not available on your plan',
     )
     .option('--confirm', 'required: explicit confirmation for the destructive operation', false)
-    .option('--idempotency-key <key>', 'reuse to retry a delete safely')
     .addHelpText('after', GLOBAL_OPTS_HINT)
-    .action(
-      async (
-        scheduleId: string,
-        cmdOpts: { confirm?: boolean; idempotencyKey?: string },
-        command: Command,
-      ) => {
-        await runDelete(
-          {
-            ...resolveCommonOptions(command, deps.env),
-            scheduleId,
-            confirm: cmdOpts.confirm === true,
-            idempotencyKey: cmdOpts.idempotencyKey,
-          },
-          deps,
-        );
-      },
-    );
+    .action(async (scheduleId: string, cmdOpts: { confirm?: boolean }, command: Command) => {
+      await runDelete(
+        {
+          ...resolveCommonOptions(command, deps.env),
+          scheduleId,
+          confirm: cmdOpts.confirm === true,
+        },
+        deps,
+      );
+    });
 
   return schedule;
 }
@@ -906,7 +809,6 @@ function resolveCommonOptions(command: Command, env?: NodeJS.ProcessEnv): Common
     endpointUrl: globals.endpointUrl,
     debug: globals.debug ?? false,
     verbose: globals.verbose ?? false,
-    dryRun: globals.dryRun ?? false,
     requestTimeoutMs: parseRequestTimeoutFlag(globals.requestTimeout),
   };
 }

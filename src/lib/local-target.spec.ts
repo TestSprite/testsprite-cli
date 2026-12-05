@@ -6,8 +6,6 @@ import {
   loopbackHost,
   assertLocalPortListening,
   buildLocalTargetUrl,
-  normalizeLocalHost,
-  parseLocalPort,
   parseStoredLocalTarget,
   probeLocalPort,
 } from './local-target.js';
@@ -54,70 +52,14 @@ afterEach(async () => {
   );
 });
 
-describe('parseLocalPort', () => {
-  it('accepts a plain port', () => {
-    expect(parseLocalPort('5173')).toBe(5173);
-    expect(parseLocalPort('1')).toBe(1);
-    expect(parseLocalPort('65535')).toBe(65535);
-  });
-
-  it.each(['0', '65536', '-1', '5173.5', 'abc', '', ' 5173', '5173 '])(
-    'rejects %j with a VALIDATION_ERROR naming --local',
-    raw => {
-      let thrown: unknown;
-      try {
-        parseLocalPort(raw);
-      } catch (err) {
-        thrown = err;
-      }
-      expect(thrown).toBeInstanceOf(ApiError);
-      const err = thrown as ApiError;
-      expect(err.code).toBe('VALIDATION_ERROR');
-      expect(err.getDetail('field', (v): v is string => typeof v === 'string')).toBe('local');
-    },
-  );
-});
-
-describe('normalizeLocalHost', () => {
-  it('defaults to localhost', () => {
-    expect(normalizeLocalHost(undefined)).toBe('localhost');
-  });
-
-  it.each([
-    ['localhost', 'localhost'],
-    ['LOCALHOST', 'localhost'],
-    ['127.0.0.1', '127.0.0.1'],
-    ['::1', '::1'],
-    ['[::1]', '::1'],
-  ])('accepts %j -> %j', (raw, expected) => {
-    expect(normalizeLocalHost(raw)).toBe(expected);
-  });
-
+describe('LOOPBACK_HOSTS', () => {
   /**
    * The accepted set must equal the server's `isLoopbackString`
    * (backend-v2.0 `libs/net/private-address.ts`) exactly: anything the CLI
    * accepts but the server rejects becomes a `tunnel-target-not-local` 400
    * AFTER the mint, and anything the CLI rejects but the server accepts is a
-   * capability we silently withhold. `127.0.0.2` is the case that proves the
-   * rule is the literal set, not "in 127.0.0.0/8".
+   * capability we silently withhold.
    */
-  it.each(['127.0.0.2', '0.0.0.0', 'host.docker.internal', '10.0.0.5', 'example.com', '::'])(
-    'rejects %j client-side',
-    raw => {
-      let thrown: unknown;
-      try {
-        normalizeLocalHost(raw);
-      } catch (err) {
-        thrown = err;
-      }
-      expect(thrown).toBeInstanceOf(ApiError);
-      expect((thrown as ApiError).code).toBe('VALIDATION_ERROR');
-      expect(
-        (thrown as ApiError).getDetail('field', (v): v is string => typeof v === 'string'),
-      ).toBe('local-host');
-    },
-  );
-
   it('exposes exactly the three server-side loopback spellings', () => {
     expect([...LOOPBACK_HOSTS]).toEqual(['localhost', '127.0.0.1', '::1']);
   });
@@ -230,7 +172,7 @@ describe('assertLocalPortListening', () => {
     );
   });
 
-  it('names --skip-preflight exactly once', async () => {
+  it('names no way to skip the check', async () => {
     const port = await closedLoopbackPort('127.0.0.1');
     let thrown: ApiError | undefined;
     try {
@@ -238,22 +180,8 @@ describe('assertLocalPortListening', () => {
     } catch (err) {
       thrown = err as ApiError;
     }
-    const text = `${thrown?.message ?? ''} ${thrown?.nextAction ?? ''}`;
-    expect(text.match(/--skip-preflight/g)?.length).toBe(1);
-  });
-
-  it('makes ZERO connection attempts under --skip-preflight', async () => {
-    // A closed port would otherwise refuse; skipping must not even look.
-    const port = await closedLoopbackPort('127.0.0.1');
-    let attempts = 0;
-    await expect(
-      assertLocalPortListening('127.0.0.1', port, { skipPreflight: true }, () => {}, {
-        connect: async () => {
-          attempts += 1;
-        },
-      }),
-    ).resolves.toBeUndefined();
-    expect(attempts).toBe(0);
+    expect(thrown?.exitCode).toBe(5);
+    expect(`${thrown?.message ?? ''} ${thrown?.nextAction ?? ''}`).not.toMatch(/skip/i);
   });
 
   it('passes silently when the port is live', async () => {

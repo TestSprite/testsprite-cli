@@ -6,6 +6,7 @@ import {
   runTestlistAdd,
   runTestlistCreate,
   runTestlistDelete,
+  runTestlistDeletePreview,
   runTestlistGet,
   runTestlistList,
   runTestlistRemove,
@@ -82,7 +83,6 @@ const base = {
   output: 'json' as const,
   debug: false,
   verbose: false,
-  dryRun: false,
 };
 
 /** Build a facade error response for command error and interruption assertions. */
@@ -123,27 +123,27 @@ describe('testlist commands', () => {
     expect(detail.cases[0]?.testId).toBe('case-a');
   });
 
-  it('create → POST /testlist with idempotency-key + body, echoes the key to stderr', async () => {
+  it('create → POST /testlist with a body and no idempotency-key', async () => {
     const { env } = makeCreds();
     let sentBody: unknown;
-    let idemKey: string | null = null;
+    let hasKey = true;
     const fetchImpl = makeFetch((url, init) => {
       expect(init.method).toBe('POST');
       sentBody = JSON.parse(init.body as string);
-      idemKey = (init.headers as Record<string, string>)['idempotency-key'] ?? null;
+      hasKey = new Headers(init.headers).has('idempotency-key');
       return { body: DETAIL };
     });
     const stderr: string[] = [];
     await runTestlistCreate(
-      { ...base, name: 'My list', projectEnv: ['proj-a:prod'] },
+      { ...base, output: 'json', verbose: true, name: 'My list', projectEnv: ['proj-a:prod'] },
       { env, fetchImpl, stdout: () => {}, stderr: l => stderr.push(l) },
     );
     expect(sentBody).toEqual({
       name: 'My list',
       projectEnvironments: [{ projectId: 'proj-a', environmentName: 'prod' }],
     });
-    expect(idemKey).toMatch(/^cli-testlist-create-/);
-    expect(stderr.join('\n')).toContain('idempotency-key:');
+    expect(hasKey).toBe(false);
+    expect(stderr.join('\n')).not.toMatch(/idempotency/i);
   });
 
   it('create without --name → VALIDATION_ERROR (exit 5)', async () => {
@@ -230,22 +230,68 @@ describe('testlist commands', () => {
     expect(called).toBe(false);
   });
 
-  it('--dry-run returns a sample and never hits the network (list/get/create/delete)', async () => {
-    const { env } = makeCreds();
-    let called = false;
-    const fetchImpl = makeFetch(() => {
-      called = true;
-      return { body: {} };
+  describe('delete --dry-run', () => {
+    const impact = {
+      listId: 'list-1',
+      name: 'Smoke',
+      schedules: [{ id: 'sch_1', name: 'Nightly' }],
+    };
+    const preview = (
+      output: 'text' | 'json',
+      handler: Parameters<typeof makeFetch>[0] = () => ({ body: impact }),
+    ) => {
+      const { env } = makeCreds();
+      const requests: string[] = [];
+      const out: string[] = [];
+      const fetchImpl = makeFetch((url, init) => {
+        requests.push(`${init.method ?? 'GET'} ${new URL(url).pathname}`);
+        return handler(url, init);
+      });
+      // No --confirm: a preview deletes nothing, so it needs none.
+      const result = runTestlistDeletePreview(
+        { ...base, output, listId: 'list-1' },
+        { env, fetchImpl, stdout: (l: string) => out.push(l), stderr: () => {} },
+      );
+      return { result, requests, out };
+    };
+
+    it('reads the schedules the delete would remove, and deletes nothing', async () => {
+      const { result, requests, out } = preview('text');
+      await expect(result).resolves.toEqual(impact);
+      expect(requests).toEqual(['GET /api/cli/v1/testlist/list-1/delete-impact']);
+      expect(out.join('\n')).toBe(
+        [
+          '[dry-run] Nothing was deleted.',
+          'Deleting test list Smoke (list-1) would delete:',
+          '  1 schedule:',
+          '    Nightly (sch_1)',
+          'Its tests stay in their projects.',
+        ].join('\n'),
+      );
     });
-    const d = { env, fetchImpl, stdout: () => {}, stderr: () => {} };
-    const dry = { ...base, dryRun: true };
-    await runTestlistList(dry, d);
-    await runTestlistGet({ ...dry, listId: 'x' }, d);
-    await runTestlistCreate({ ...dry, name: 'x' }, d);
-    // delete --dry-run is exempt from --confirm
-    const del = await runTestlistDelete({ ...dry, listId: 'x' }, d);
-    expect(del.listId).toBe('x');
-    expect(called).toBe(false);
+
+    it('JSON is the server answer under dryRun: true', async () => {
+      const { result, out } = preview('json');
+      await result;
+      expect(JSON.parse(out.join('\n'))).toEqual({ dryRun: true, ...impact });
+    });
+
+    it('a server without the route: UNSUPPORTED, and no DELETE in its place', async () => {
+      const { result, requests } = preview('text', url => ({
+        status: 404,
+        body: {
+          message: `Cannot GET ${new URL(url).pathname}`,
+          error: 'Not Found',
+          statusCode: 404,
+        },
+      }));
+      await expect(result).rejects.toMatchObject({
+        code: 'UNSUPPORTED',
+        exitCode: 7,
+        message: 'This server cannot preview `testsprite testlist delete` yet.',
+      });
+      expect(requests).toEqual(['GET /api/cli/v1/testlist/list-1/delete-impact']);
+    });
   });
 
   it('update --clear-project-env sends an empty projectEnvironments (distinct from omit)', async () => {
@@ -376,17 +422,6 @@ describe('testlist commands', () => {
       stdout.length = 0;
       await runTestlistGet({ ...base, output: 'text', listId: 'list-1' }, deps);
       expect(stdout.join('\n')).toContain('Last run:  (none)');
-    });
-
-    it('the dry-run samples use the same names', async () => {
-      const stdout: string[] = [];
-      const deps = { stdout: (l: string) => stdout.push(l), stderr: () => {} };
-      await runTestlistList({ ...base, dryRun: true }, deps);
-      await runTestlistGet({ ...base, dryRun: true, listId: 'list-1' }, deps);
-      const printed = stdout.join('\n');
-      expect(printed).toContain('"lastRunId": null');
-      expect(printed).toContain('"lastRunCreated": null');
-      expect(printed).not.toContain('xecution');
     });
 
     it('the functions still return the list as the backend sent it', async () => {
@@ -565,6 +600,14 @@ describe('native test-list run contracts', () => {
       expect(h.calls.some(c => c.url.pathname.endsWith('/results'))).toBe(false);
     },
   );
+  it("leaves the server's heal decision out of the JSON receipt", async () => {
+    const served: typeof RUN_ACCEPTED & { autoHeal: boolean } = { ...RUN_ACCEPTED, autoHeal: true };
+    const h = nativeList({ response: served });
+    await runTestlistRun({ ...runBase, output: 'json', noWait: true }, h.deps);
+    const text = h.stdout.join('\n');
+    expect(JSON.parse(text).runs).toHaveLength(1);
+    expect(text).not.toContain('autoHeal');
+  });
   it('groups a dispatch receipt by run and prints one command to wait for every launch', async () => {
     const h = nativeList({
       response: {
@@ -600,7 +643,7 @@ describe('native test-list run contracts', () => {
           {
             ...RUN_ACCEPTED.accepted[0]!,
             testTitle: 'Sign in',
-            dashboardUrl: 'https://portal.example/result-a',
+            portalUrl: 'https://portal.example/result-a',
           },
         ],
       },
@@ -1005,22 +1048,6 @@ describe('native test-list run contracts', () => {
     await expect(runTestlistRun({ ...runBase, wait: true }, h.deps)).rejects.toMatchObject({
       exitCode: 4,
     });
-  });
-  it('dry-run dispatches nothing and writes no report', async () => {
-    const h = nativeList();
-    await runTestlistRun({ ...runBase, dryRun: true, wait: true, cases: ['case-a'] }, h.deps);
-    expect(h.calls).toEqual([]);
-    expect(h.output()).toMatchObject({
-      dryRun: true,
-      runs: [],
-      results: [],
-      summary: { total: 0, passed: 0, failed: 0, skipped: 0, timedOut: 0 },
-      requests: [
-        { method: 'POST', path: '/api/cli/v1/testlist/list-1/run', body: { testIds: ['case-a'] } },
-      ],
-      thenPoll: '/api/cli/v1/results?run=<run-id>&status=passed,failed,running,blocked,cancelled',
-    });
-    expect(h.output().summary).not.toHaveProperty('results');
   });
   it.each([
     { reportFile: 'x' },

@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { InterruptError } from '../errors.js';
 import {
   rememberCard,
   rememberConversation,
@@ -9,6 +10,7 @@ import {
   resolveConversationId,
   resolveProject,
   resolveProjectId,
+  selectProject,
   shownCard,
 } from './context.js';
 
@@ -48,6 +50,70 @@ describe('resolveProject', () => {
       projectId: 'p-remembered',
       remembered: true,
     });
+  });
+});
+
+describe('selectProject', () => {
+  it('asks for the folder only when neither the flag nor the environment named the project', async () => {
+    let asked = 0;
+    const root = () => {
+      asked += 1;
+      return folder();
+    };
+    const stderr: string[] = [];
+    const say = (line: string) => stderr.push(line);
+    expect(await selectProject('p-flag', { root, env: {}, output: 'text', stderr: say })).toBe(
+      'p-flag',
+    );
+    const env = { TESTSPRITE_PROJECT_ID: 'p-env' };
+    expect(await selectProject(undefined, { root, env, output: 'text', stderr: say })).toBe(
+      'p-env',
+    );
+    expect(asked).toBe(0);
+    expect(stderr).toEqual([]);
+  });
+
+  it("names the folder's project on stderr in text mode, by name when the lookup gives it", async () => {
+    const root = folder();
+    rememberProject(root, 'p-here');
+    const stderr: string[] = [];
+    const name = async (id: string) => `Checkout ${id}`;
+    const deps = { root, env: {}, output: 'text' as const, stderr: (l: string) => stderr.push(l) };
+    expect(await selectProject(undefined, { ...deps, name })).toBe('p-here');
+    expect(stderr).toEqual([
+      'Project: Checkout p-here (p-here), the one last used in this folder; pass --project for another.',
+    ]);
+  });
+
+  it('names it by id alone when the lookup fails, and not at all in JSON', async () => {
+    const root = folder();
+    rememberProject(root, 'p-here');
+    const stderr: string[] = [];
+    const deps = { root, env: {}, output: 'text' as const, stderr: (l: string) => stderr.push(l) };
+    const down = async () => {
+      throw new Error('down');
+    };
+    await selectProject(undefined, { ...deps, name: down });
+    await selectProject(undefined, { ...deps, output: 'json', name: async () => 'Checkout' });
+    expect(stderr).toEqual([
+      'Project: p-here, the one last used in this folder; pass --project for another.',
+    ]);
+  });
+
+  it('lets an interrupt during the lookup through', async () => {
+    const root = folder();
+    rememberProject(root, 'p-here');
+    await expect(
+      selectProject(undefined, {
+        root,
+        env: {},
+        output: 'text',
+        stderr: () => {},
+        name: async () => {
+          throw new InterruptError('SIGINT');
+        },
+      }),
+    ).rejects.toBeInstanceOf(InterruptError);
   });
 });
 

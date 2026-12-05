@@ -10,6 +10,7 @@ import {
   TransportError,
   exitCodeFor,
   extractNodeErrorCode,
+  writeOutcomeUnknown,
   isAuthCode,
   isErrorCode,
   localValidationError,
@@ -520,6 +521,7 @@ describe('ApiError.fromEnvelope status fallback', () => {
     expect(err.message).toContain('Cannot POST /api/cli/v1/tests/abc/runs');
     expect(err.message).toContain('endpoint not available');
     expect(err.nextAction).toContain('includes this endpoint');
+    expect(err.details.reason).toBe('route-missing');
   });
 
   it('NestJS-shape 404 with a non-Cannot message falls back to plain message', () => {
@@ -1010,5 +1012,32 @@ describe('AMBIGUOUS_ORG detection (409 CONFLICT + reason: ambiguous_org)', () =>
       409,
     );
     expect(err.code).toBe('CONFLICT');
+  });
+});
+
+describe('writeOutcomeUnknown', () => {
+  const answered = (status: number) =>
+    ApiError.fromEnvelope(
+      { error: { code: 'INTERNAL', message: 'm', nextAction: '', requestId: 'r', details: {} } },
+      status,
+    );
+
+  it.each([
+    ['a dropped connection', new TransportError('reset')],
+    ['a request timeout', new RequestTimeoutError(1000)],
+    ['an interrupt', new InterruptError('SIGINT')],
+    ['an unexpected throw', new Error('boom')],
+    ['a 500', answered(500)],
+    ['a 2xx the CLI could not read', answered(201)],
+  ])('%s may have been applied', (_name, err) => {
+    expect(writeOutcomeUnknown(err)).toBe(true);
+  });
+
+  it.each([
+    ['a local refusal that sent nothing', localValidationError('value', 'bad id')],
+    ['a 403', answered(403)],
+    ['a 409', answered(409)],
+  ])('%s was not applied', (_name, err) => {
+    expect(writeOutcomeUnknown(err)).toBe(false);
   });
 });

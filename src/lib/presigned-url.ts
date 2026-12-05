@@ -12,8 +12,8 @@ import { assertNotLocal } from './target-url.js';
  * e2e) is a deliberate operator configuration and is trusted to mint local
  * URLs — and ONLY loopback qualifies: the gate is a positive, fail-closed
  * check, because gating on "anything `assertNotLocal` dislikes" would
- * silently disable the guard for an unparsable base URL or a user-settable
- * private-range endpoint (`--endpoint-url https://10.1.2.3`). Literal checks
+ * silently disable the guard for an unparsable base URL or an operator-set
+ * private-range endpoint (`https://10.1.2.3`). Literal checks
  * only (same scope as `assertNotLocal`); no host allow-listing by design.
  *
  * Known residual: a loopback facade that is really a TUNNEL to a remote

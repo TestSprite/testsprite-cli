@@ -28,7 +28,7 @@ const PAYLOAD = JSON.stringify({
       testId: 'test_a',
       resultId: 'run_a',
       status: 'passed',
-      dashboardUrl: 'https://portal.example.com/a',
+      portalUrl: 'https://portal.example.com/a',
     },
     {
       testId: 'test_b',
@@ -157,7 +157,7 @@ describe('summarizeSingleRun', () => {
       testId: 'test_a',
       resultId: 'run_a',
       status: 'passed',
-      dashboardUrl: 'https://portal.example.com/a',
+      portalUrl: 'https://portal.example.com/a',
       error: null,
     });
     expect(summary).toMatchObject({ total: 1, passed: 1, failed: 0, timedOut: 0 });
@@ -166,7 +166,7 @@ describe('summarizeSingleRun', () => {
       testId: 'test_a',
       resultId: 'run_a',
       status: 'passed',
-      dashboardUrl: 'https://portal.example.com/a',
+      portalUrl: 'https://portal.example.com/a',
     });
     expect(summary.results[0]!.error).toBeUndefined();
   });
@@ -176,16 +176,16 @@ describe('summarizeSingleRun', () => {
       testId: 'test_b',
       resultId: 'run_b',
       status: 'failed',
-      dashboardUrl: null,
+      portalUrl: null,
       error: 'assertion failed at step 2',
     });
     expect(summary).toMatchObject({ total: 1, passed: 0, failed: 1, timedOut: 0 });
     expect(summary.results[0]).toMatchObject({ testId: 'test_b', status: 'failed' });
     expect(summary.results[0]!.error).toBe('assertion failed at step 2');
-    expect(summary.results[0]!.dashboardUrl).toBeUndefined();
+    expect(summary.results[0]!.portalUrl).toBeUndefined();
   });
 
-  it('omits empty error / null dashboardUrl and defaults a missing status', () => {
+  it('omits empty error / null portalUrl and defaults a missing status', () => {
     const summary = summarizeSingleRun({ testId: 'test_c', resultId: 'run_c', error: '' });
     expect(summary.results[0]).toMatchObject({ testId: 'test_c', status: 'unknown' });
     expect(summary.results[0]!.error).toBeUndefined();
@@ -198,8 +198,8 @@ describe('renderJobSummaryMarkdown', () => {
   it('renders the counts headline and one table row per run', () => {
     const md = renderJobSummaryMarkdown(summarizeAcceptedPayload(PAYLOAD));
     expect(md).toContain('**1/3 passed** (1 failed, 0 skipped, 1 timed out)');
-    // test_a has dashboardUrl but no executionUrl: the title (id fallback) links
-    // to the test-case page; the Result cell shows the raw result id (no link).
+    // test_a has a portalUrl: the title (id fallback) links to the result's page;
+    // the Result cell shows the raw result id (no link).
     expect(md).toContain('| [test_a](https://portal.example.com/a) | passed | run_a |');
     expect(md).toContain('| test_c | timeout | run_c |');
   });
@@ -215,7 +215,7 @@ describe('renderJobSummaryMarkdown', () => {
         {
           testId: 'evil|id\n✅ fake passed',
           status: 'failed',
-          dashboardUrl: 'https://x.example.com/a(b)c',
+          portalUrl: 'https://x.example.com/a(b)c',
         },
       ],
     });
@@ -549,8 +549,8 @@ describe('test title in CI output', () => {
   });
 });
 
-describe('run-scoped execution link in CI output', () => {
-  it('summarizeAcceptedPayload maps executionUrl → row.executionUrl (batch)', () => {
+describe('result page link in CI output', () => {
+  it('summarizeAcceptedPayload maps portalUrl → row.portalUrl (batch)', () => {
     const summary = summarizeAcceptedPayload(
       JSON.stringify({
         accepted: [
@@ -558,28 +558,26 @@ describe('run-scoped execution link in CI output', () => {
             testId: 't1',
             runId: 'r1',
             status: 'passed',
-            dashboardUrl: 'https://portal.example.com/case/t1',
-            executionUrl: 'https://portal.example.com/exec/e1',
+            portalUrl: 'https://portal.example.com/exec/e1',
           },
         ],
         conflicts: [],
       }),
     );
-    expect(summary.results[0]!.executionUrl).toBe('https://portal.example.com/exec/e1');
+    expect(summary.results[0]!.portalUrl).toBe('https://portal.example.com/exec/e1');
   });
 
-  it('summarizeSingleRun maps executionUrl → row.executionUrl (absent when null)', () => {
+  it('summarizeSingleRun maps portalUrl → row.portalUrl (absent when null)', () => {
     expect(
-      summarizeSingleRun({ testId: 't1', status: 'passed', executionUrl: 'https://x/exec/e1' })
-        .results[0]!.executionUrl,
+      summarizeSingleRun({ testId: 't1', status: 'passed', portalUrl: 'https://x/exec/e1' })
+        .results[0]!.portalUrl,
     ).toBe('https://x/exec/e1');
     expect(
-      summarizeSingleRun({ testId: 't1', status: 'passed', executionUrl: null }).results[0]!
-        .executionUrl,
+      summarizeSingleRun({ testId: 't1', status: 'passed', portalUrl: null }).results[0]!.portalUrl,
     ).toBeUndefined();
   });
 
-  it('renders two distinct links: title → test-case page, Result → the result page', () => {
+  it('links the title to the result page; the Result cell is the plain id', () => {
     const md = renderJobSummaryMarkdown({
       total: 1,
       passed: 1,
@@ -592,14 +590,11 @@ describe('run-scoped execution link in CI output', () => {
           title: 'Sign in',
           status: 'passed',
           resultId: 'r1',
-          dashboardUrl: 'https://portal.example.com/case/t1',
-          executionUrl: 'https://portal.example.com/exec/e1',
+          portalUrl: 'https://portal.example.com/exec/e1',
         },
       ],
     });
-    expect(md).toContain(
-      '| [Sign in](https://portal.example.com/case/t1) | passed | [r1](https://portal.example.com/exec/e1) |',
-    );
+    expect(md).toContain('| [Sign in](https://portal.example.com/exec/e1) | passed | r1 |');
   });
 
   it('a bracketed title in link position cannot retarget the link (]/[ escaped)', () => {
@@ -617,7 +612,7 @@ describe('run-scoped execution link in CI output', () => {
           title: 'x](https://evil.example) y',
           status: 'passed',
           resultId: 'r1',
-          dashboardUrl: 'https://portal.example.com/case/t1',
+          portalUrl: 'https://portal.example.com/case/t1',
         },
       ],
     });
@@ -643,7 +638,7 @@ describe('run-scoped execution link in CI output', () => {
           title: 'a\\](https://evil.example) y',
           status: 'passed',
           resultId: 'r1',
-          dashboardUrl: 'https://portal.example.com/case/t1',
+          portalUrl: 'https://portal.example.com/case/t1',
         },
       ],
     });
@@ -662,7 +657,7 @@ describe('run-scoped execution link in CI output', () => {
       failed: 0,
       skipped: 0,
       timedOut: 0,
-      // Plain (unlinked) cell — no dashboardUrl — exercises escapeTableCell alone.
+      // Plain (unlinked) cell — no portalUrl — exercises escapeTableCell alone.
       results: [{ testId: 'a\\|b', status: 'passed', resultId: 'r1' }],
     });
     const rows = md.split('\n').filter(l => l.startsWith('| ') && !l.startsWith('| ---'));
@@ -672,27 +667,19 @@ describe('run-scoped execution link in CI output', () => {
     expect(rows[1]!).toContain('a\\\\\\|b');
   });
 
-  it('no executionUrl (V2 run): the Result cell degrades to the raw result id, title still links', () => {
+  it('no portalUrl: the title is plain text and the Result cell is the raw id', () => {
     const md = renderJobSummaryMarkdown({
       total: 1,
       passed: 1,
       failed: 0,
       skipped: 0,
       timedOut: 0,
-      results: [
-        {
-          testId: 't1',
-          title: 'Sign in',
-          status: 'passed',
-          resultId: 'r1',
-          dashboardUrl: 'https://portal.example.com/case/t1',
-        },
-      ],
+      results: [{ testId: 't1', title: 'Sign in', status: 'passed', resultId: 'r1' }],
     });
-    expect(md).toContain('| [Sign in](https://portal.example.com/case/t1) | passed | r1 |');
+    expect(md).toContain('| Sign in | passed | r1 |');
   });
 
-  it('annotation link prefers the execution result page over the test-case page', () => {
+  it('the annotation carries the result page link', () => {
     const stdout: string[] = [];
     const sinks = { stdout: (l: string) => stdout.push(l), stderr: () => {}, appendFile: () => {} };
     emitGithubOutputs(
@@ -708,8 +695,7 @@ describe('run-scoped execution link in CI output', () => {
             title: 'Sign in',
             status: 'failed',
             resultId: 'r1',
-            dashboardUrl: 'https://portal.example.com/case/t1',
-            executionUrl: 'https://portal.example.com/exec/e1',
+            portalUrl: 'https://portal.example.com/exec/e1',
           },
         ],
       },
@@ -719,7 +705,6 @@ describe('run-scoped execution link in CI output', () => {
     );
     const ann = stdout.find(l => l.startsWith('::error'))!;
     expect(ann).toContain('https://portal.example.com/exec/e1');
-    expect(ann).not.toContain('/case/t1');
   });
 });
 

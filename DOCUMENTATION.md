@@ -8,8 +8,9 @@ This guide covers TestSprite CLI 0.17. Start with the [quickstart](./README.md#q
 - [Upgrading from 0.16](#upgrading-from-016)
 - [Manual setup](#manual-setup)
 - [The complete agent loop](#the-complete-agent-loop)
-- [Agent onboarding (`agent install`)](#agent-onboarding-agent-install)
+- [Agent onboarding (`skills install`)](#agent-onboarding-skills-install)
 - [Command reference](#command-reference)
+  - [Previews (`--dry-run`)](#previews---dry-run)
   - [Read commands](#read-commands)
   - [Write commands](#write-commands)
   - [Tests: the project's agent](#tests-the-projects-agent)
@@ -47,20 +48,20 @@ Confirm the binary works **without** configuring an API key:
 
 ```bash
 testsprite --version
-testsprite project list --dry-run --output json
+testsprite --help
 ```
 
-`--dry-run` is a global flag that emits a canned sample matching the API contract without changing your workspace or using credits. A project or multi-test run with `--wait --report junit --report-file <path>` writes a sample JUnit file locally even in dry-run mode. Credentialless previews and explicit targets remain offline. With configured credentials, `run` may make bounded read-only metadata requests to show an automatic tunnel decision; it never mints a tunnel or dispatches runs. It's the right way to confirm an install or learn the surface before configuring auth — the response _shapes_ match the wire contract, but the data is fake.
+Every other command needs an API key; `testsprite doctor` checks the key and the connection once one is configured.
 
 ## Upgrading from 0.16
 
-After upgrading, run `testsprite agent status` in your repository. For each target marked `stale`, refresh its instructions with `testsprite agent install <target> --force`. Update any shell scripts and CI jobs that call the old commands. An old command exits 5, and its error names what to use instead.
+After upgrading, run `testsprite skills status` in your repository (on 0.17 and 0.18 the group is named `agent`: `testsprite agent status`, `testsprite agent install`). For each target marked `stale`, refresh its instructions with `testsprite skills install <target> --force`. Update any shell scripts and CI jobs that call the old commands. An old command exits 5, and its error names what to use instead.
 
 | In a 0.16 workflow                                                                                              | In 0.17                                                                                                                                  |
 | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `init`, `auth configure`, `auth whoami`, `auth logout`                                                          | `setup`, `setup`, `auth status`, `auth remove`, respectively.                                                                            |
+| `init`, `auth configure`, `auth whoami`, `auth logout`                                                          | `setup`, `setup`, `auth status`, `auth remove --confirm`, respectively.                                                                  |
 | Define, edit or delete a test with `test create`, `test update` or `test delete`                                | Describe the change with `plan`, review the proposal, then `apply`. Attach a spec with `--file` or code changes with `--diff`.           |
-| Set the app URL on `project create`                                                                             | Create the project, then add a named target with `project env create <id> --name staging --url <url>`.                                   |
+| Set the app URL on `project create`                                                                             | Create the project, then add a named target with `project env create --name staging --url <url>`.                                        |
 | `test run --all --project P`, `test run T`, `test rerun T`                                                      | `run --project P --wait` for a suite or `run T --wait` for a saved test.                                                                 |
 | `testlist run L --case T`                                                                                       | `run T --testlist L --wait`. Omit the positional test IDs to run the whole list.                                                         |
 | `test run T --no-auto-heal` for a strict replay                                                                 | Drop the flag. The server decides for each run whether to heal drifted generated code; code a person wrote always runs as written.       |
@@ -90,18 +91,18 @@ testsprite auth status
 
 Credentials are normally stored at `~/.testsprite/credentials` (INI-style, mode `0600`). With `setup --from-env`, an unwritable or read-only HOME (`EACCES`, `EPERM`, or `EROFS` while saving credentials) produces a stderr warning and setup continues using `TESTSPRITE_API_KEY` for this session. Its JSON summary includes `credentials: { persisted: false, source: "env" }`; successful authentication does not mean the key was saved. Keep `TESTSPRITE_API_KEY` available in every shell/process that invokes the CLI. Agent installation still needs a writable destination; use `--no-agent` when only session authentication is needed. Other setup errors still fail. See [Configuration](#configuration) for profiles, environment overrides, and scopes.
 
-Inside a Git repository, `setup` also appends `.testsprite/` (where failure artifacts are written) to the project's `.gitignore` unless it is already ignored, so an agent running `git add -A` does not commit them. The entry is appended, never rewritten; a symlinked `.gitignore` is left untouched with a warning, and a failure to update it is a warning, not a setup failure. Pass `--no-gitignore` to skip this; `--dry-run` only reports it. Outside a Git repository nothing is written.
+Inside a Git repository, `setup` also appends `.testsprite/` (where failure artifacts are written) to the project's `.gitignore` unless it is already ignored, so an agent running `git add -A` does not commit them. The entry is appended, never rewritten; a symlinked `.gitignore` is left untouched with a warning, and a failure to update it is a warning, not a setup failure. Pass `--no-gitignore` to skip this. Outside a Git repository nothing is written.
 
 For an org-scoped API key, `auth status` additionally prints an `orgs:` line (every organization your account belongs to) and an `org binding:` line (the specific organization this key is bound to). Both are omitted for a personal key or an older backend that doesn't report them.
 
 ### 2. Create a project
 
-For a new frontend project, set `PROJECT_ID` to the ID printed by the first command. Replace the staging URL with your app's URL. If you already have a project and an environment, find them with `project list` and `project env list "$PROJECT_ID"`.
+For a new frontend project, keep the ID printed by the first command in `PROJECT_ID` for the `run` commands below; the folder remembers the project, so the environment and `plan` commands need no `--project`. Replace the staging URL with your app's URL. If you already have a project and an environment, find them with `project list` and `project env list --project "$PROJECT_ID"`.
 
 ```bash
 testsprite project create --type frontend --name "Checkout"
 PROJECT_ID=your-project-id
-testsprite project env create "$PROJECT_ID" --name staging --url https://staging.example.com
+testsprite project env create --name staging --url https://staging.example.com
 ```
 
 ### 3. Get your first tests
@@ -109,10 +110,10 @@ testsprite project env create "$PROJECT_ID" --name staging --url https://staging
 Ask the project's agent to propose tests and show you the steps. A backend project can attach an API specification with `--file ./openapi.yaml`. For a frontend available only on your machine, attach a spec or a Git diff, then run the saved tests through a [local tunnel](#local-frontend-testing-and-tunnels).
 
 ```bash
-testsprite plan "Verify that a guest can complete checkout" --project "$PROJECT_ID" --steps
+testsprite plan "Verify that a guest can complete checkout" --steps
 ```
 
-Answer a question in a text message with `testsprite reply "your answer"`. For a question card, pass all answers together in the terminal, for example `testsprite apply --answer 1=b --answer 2=a,c`. Use the letters the card shows. The **Open in the portal** link also lets you answer there. Review a proposed plan and use `reject "what to change"` to request a revision. Applying a test plan saves the cases. Applying a run proposal starts an execution.
+Answer a question in a text message with `testsprite reply "your answer"`. For a question card, pass all answers together in the terminal, for example `testsprite apply --answer 1=b --answer 2=a,c`. Use the letters the card shows. The card's `portalUrl` link also lets you answer in the Portal. Review a proposed plan and use `reject "what to change"` to request a revision. Applying a test plan saves the cases. Applying a run proposal starts an execution.
 
 ```bash
 testsprite apply --output json
@@ -135,21 +136,23 @@ testsprite result get "$RESULT_ID" --out ".testsprite/results/$RESULT_ID" --fail
 testsprite run "$TEST_ID" --wait
 ```
 
-## Agent onboarding (`agent install`)
+## Agent onboarding (`skills install`)
 
-`testsprite agent install` writes a ready-made skill/instruction file into your project so your coding agent knows the commands, the exit codes, and how to read a result — no prompt engineering required. It writes the skill files locally without requiring an API key. The CLI may still check the npm registry for updates, with or without a key, and it sends telemetry when a key is configured. For an offline install, set `TESTSPRITE_NO_UPDATE_NOTIFIER=1` and `TESTSPRITE_NO_TELEMETRY=1`.
+`testsprite skills install` writes a ready-made skill/instruction file into your project so your coding agent knows the commands, the exit codes, and how to read a result — no prompt engineering required. It writes the skill files locally without requiring an API key. The CLI may still check the npm registry for updates, with or without a key, and it sends telemetry when a key is configured. For an offline install, set `TESTSPRITE_NO_UPDATE_NOTIFIER=1` and `TESTSPRITE_NO_TELEMETRY=1`.
+
+The group was named `agent` before; `testsprite agent install|list|status` still runs the same commands and, in text output, prints one `[warn]` line on stderr naming the new spelling.
 
 ```bash
-testsprite agent install claude     # install the skill for Claude Code
-testsprite agent install codex      # install into AGENTS.md for Codex (managed-section)
-testsprite agent install cursor     # .cursor/rules/testsprite-verify.mdc
-testsprite agent install cline      # .clinerules/testsprite-verify.md
-testsprite agent install windsurf   # .windsurf/rules/testsprite-verify.md
-testsprite agent install antigravity  # .agents/skills/testsprite-verify/SKILL.md
-testsprite agent install kiro       # .kiro/skills/testsprite-verify/SKILL.md
-testsprite agent install copilot    # .github/instructions/testsprite-verify.instructions.md
-testsprite agent list               # catalog: all 8 targets × skills and where each lands
-testsprite agent status             # check installed skills against this CLI version
+testsprite skills install claude     # install the skill for Claude Code
+testsprite skills install codex      # install into AGENTS.md for Codex (managed-section)
+testsprite skills install cursor     # .cursor/rules/testsprite-verify.mdc
+testsprite skills install cline      # .clinerules/testsprite-verify.md
+testsprite skills install windsurf   # .windsurf/rules/testsprite-verify.md
+testsprite skills install antigravity  # .agents/skills/testsprite-verify/SKILL.md
+testsprite skills install kiro       # .kiro/skills/testsprite-verify/SKILL.md
+testsprite skills install copilot    # .github/instructions/testsprite-verify.instructions.md
+testsprite skills list               # catalog: all 8 targets × skills and where each lands
+testsprite skills status             # check installed skills against this CLI version
 ```
 
 Supported targets: `claude` (GA), `codex` (experimental), `cursor` (experimental), `cline` (experimental), `antigravity` (experimental), `kiro` (experimental), `windsurf` (experimental), `copilot` (experimental).
@@ -158,9 +161,9 @@ Three skills are installed by default (`--skill <name>` narrows the set): **`tes
 
 Omitting `--target` installs for the agents the project shows it uses — the calling agent when the environment names one, together with every agent whose own configuration is already in the repo. Both kinds of evidence count, so being called by one agent does not limit the install to that agent. A non-interactive shell (CI, agent subprocess) installs that set with an `[info]` note on stderr naming it; a terminal prompts with it pre-filled — press enter to accept, or give a comma-separated list to narrow it. An unrecognised name is refused outright (exit 5) and nothing is written; re-run to try again. With nothing detected it falls back to `claude` and says so.
 
-`setup`'s prompt is deliberately more forgiving than this one — it re-asks on an unrecognised name and takes `none` to skip. Neither command writes anything before its prompt, so the difference is not about what a refusal would leave behind: `setup` is the onboarding command, usually run once and often by an agent, where a re-run costs a whole round trip; `agent install` is a repair command already being run by hand, where re-running it is the obvious next thing to do. Both prompts accept a name in any case (`Cursor` and `cursor` are the same answer).
+`setup`'s prompt is deliberately more forgiving than this one — it re-asks on an unrecognised name and takes `none` to skip. Neither command writes anything before its prompt, so the difference is not about what a refusal would leave behind: `setup` is the onboarding command, usually run once and often by an agent, where a re-run costs a whole round trip; `skills install` is a repair command already being run by hand, where re-running it is the obvious next thing to do. Both prompts accept a name in any case (`Cursor` and `cursor` are the same answer).
 
-`agent status` reports a row for each target and skill. It exits `0` when every row is `ok` or `absent`, including when no skills are installed. It exits `1` for any `stale`, `modified`, `unmarked`, or `corrupt` row. If CI requires a skill, check for an `ok` row for the intended target and skill in `--output json`. Use `--dir <path>` to inspect a different project root.
+`skills status` reports a row for each target and skill. It exits `0` when every row is `ok` or `absent`, including when no skills are installed. It exits `1` for any `stale`, `modified`, `unmarked`, or `corrupt` row. If CI requires a skill, check for an `ok` row for the intended target and skill in `--output json`. Use `--dir <path>` to inspect a different project root.
 
 The `codex` target uses **managed-section mode** — it writes only a sentinel-delimited section inside your existing `AGENTS.md`, so your project instructions are never clobbered. Re-running without `--force` replaces the section in-place; user content outside the sentinels is always preserved.
 
@@ -168,9 +171,46 @@ Re-running with `--force` on **own-file targets** (claude, cursor, cline, antigr
 
 ## Command reference
 
-Add `--help` to a command for its options, or `--dry-run` to preview it. See [global flags](#global-flags).
+Add `--help` to a command for its options. Five commands take `--dry-run`; see [Previews](#previews---dry-run). See also [global flags](#global-flags).
 
 Set the shell variables used in the examples to IDs from your workspace. Get `PROJECT_ID` from `testsprite project list` and `TEST_ID` from `testsprite test list --project "$PROJECT_ID"`. After a launch, use `runs[].runId` for `RUN_ID` and `results[].resultId` for `RESULT_ID`. For examples with two IDs, choose two distinct tests or executions.
+
+### Previews (`--dry-run`)
+
+`--dry-run` reports what a command would do and changes nothing. Five commands have it, because their effect cannot be read from their arguments:
+
+| Command                                     | The preview shows                                                                                                                                                |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run` (test ids, `--project`, `--testlist`) | The tests that would start, with the dependencies the server adds; blocked and held tests; environment and target URL; whether a tunnel opens; estimated credits |
+| `ci run`                                    | The same, plus the pull-request environment it would use or create                                                                                               |
+| `project delete`                            | The tests, environments and schedules deleted with the project; the test lists that lose tests; runs still in flight                                             |
+| `testlist delete`                           | The schedules deleted with the list                                                                                                                              |
+| `project env delete`                        | The schedules pinned to the environment, the test lists that use it, and whether it is the default                                                               |
+
+- A preview reads live state from the server, so it needs an API key.
+- Nothing is written: no run, no charge, no tunnel, no report file, no delete.
+- A preview is refused as the real command would be, with the same error and exit code. An unknown test is exit 4, an unknown environment exit 5, an empty wallet exit 12. A selection that matches no test exits 5 unless `--allow-empty` is passed.
+- `--dry-run` works without `--confirm`.
+- Text output starts with a `[dry-run]` line. `--output json` prints the same facts under `"dryRun": true`.
+- A server that does not support previews yet answers exit 7 (`UNSUPPORTED`). Nothing was changed, and the real request is never sent in its place.
+- On every other command `--dry-run` is an unknown option (exit 5). The error names the five commands. Put the flag after the command: `testsprite run "$TEST_ID" --dry-run`, not `testsprite --dry-run run "$TEST_ID"`.
+
+```console
+$ testsprite run --project "$PROJECT_ID" --dry-run
+[dry-run] Nothing was started or charged.
+
+Project 7e8393dd-7edc-4729-ae04-7d959ac54eea
+  environment: default
+  target URL:  https://www.testsprite.com
+  tunnel:      none
+  would start 1 test:
+    a12e2fc3-8e28-4e3e-962f-e545e4e5a3c1  Start the free plan signup flow
+  held by another run, would not start (1):
+    846b9319-0535-4d2d-b108-7cb50e3a8dbc  run c89f7d72-d350-4535-93d5-b718f814bb29
+  estimated cost: 0.5 credits
+```
+
+A test the server adds because a requested test depends on it is marked `(dependency)`. A blocked test is listed with its reason and is not priced. A test another run holds is listed with that run; when every requested test is held, `--wait --dry-run` names the run it would wait for, and without `--wait` the preview is refused as the run is (exit 6). A whole backend project also counts the integration tests it runs after the listed ones (`integrationTests`); they are in the cost. For a local environment the `tunnel:` line reads `would open`; the preview opens none. In JSON each project is `{ projectId, total, integrationTests, tests[], held[], environment, createsEnvironment, targetUrl, credits, tunnel }`, under `{ "dryRun": true, "projects": [...], "credits": <total> }`.
 
 ### Read commands
 
@@ -180,7 +220,6 @@ List the projects visible to your API key. Cursor-paginated.
 
 ```bash
 testsprite project list --output json
-testsprite project list --dry-run --output json
 ```
 
 Common flags:
@@ -199,21 +238,20 @@ Get a single project by id. Copy the project ID from `project list` or the respo
 
 ```bash
 testsprite project get "$PROJECT_ID" --output json
-testsprite project get "$PROJECT_ID" --dry-run --output json
 ```
 
 Read the current project instructions here before replacing them with `project update --instruction`. Text output shows the saved lines. In JSON, `instruction` holds the complete stored string or `null` when unset. Older servers omit the field.
 
-When the server supplies an environment summary, text detail shows `defaultEnv:  <name>` and `envs:        <count>`, with a `testsprite project env list <project-id>` hint for a positive count. A reported null default shows `-`; older servers omit both lines. JSON preserves the server's fields without adding missing values.
+When the server supplies an environment summary, text detail shows `defaultEnv:  <name>` and `envs:        <count>`, with a `testsprite project env list --project <project-id>` hint for a positive count. A reported null default shows `-`; older servers omit both lines. JSON preserves the server's fields without adding missing values.
 
 #### `testsprite test list [--project <id>]`
 
-List the project's test cases as they are written. A nonblank `--project` takes precedence over `TESTSPRITE_PROJECT_ID`. If you omit the flag, the CLI uses `TESTSPRITE_PROJECT_ID`. With neither value set, the command exits 5 (or 3 when no API key is configured). Cursor-paginated. Each row is the case alone: `id`, `slug`, `title`, `type`, `category`, `priority`, `version` and `stepCount`; a result is never part of it (`testsprite result list --test <test-id> --limit 1` reads the latest non-cancelled one). Text output has the ID / SLUG / TITLE / TYPE / CATEGORY / PRIORITY / VERSION / STEPS / UPDATED columns.
+List the project's test cases as they are written. A nonblank `--project` takes precedence over `TESTSPRITE_PROJECT_ID`. If you omit the flag, the CLI uses `TESTSPRITE_PROJECT_ID`, else the project this folder last worked on (`project create` and `plan` remember it; the command then prints `Project: <name> (<id>), the one last used in this folder` on stderr). With none of the three, the command exits 5 (or 3 when no API key is configured). Cursor-paginated. Each row is the case alone: `id`, `slug`, `title`, `type`, `category`, `priority`, `version` and `stepCount`; a result is never part of it (`testsprite result list --test <test-id> --limit 1` reads the latest non-cancelled one). Text output has the ID / SLUG / TITLE / TYPE / CATEGORY / PRIORITY / VERSION / STEPS / UPDATED columns.
 
 ```bash
-testsprite test list --project "$PROJECT_ID" --output json
-testsprite test list --project "$PROJECT_ID" --type frontend
-testsprite test list --project "$PROJECT_ID" --dry-run --output json
+export TESTSPRITE_PROJECT_ID="$PROJECT_ID"   # or pass --project "$PROJECT_ID" on each command
+testsprite test list --output json
+testsprite test list --type frontend
 ```
 
 Common flags:
@@ -228,7 +266,6 @@ Get one test case by id, with its steps. Test ids come from `test list` (and fro
 
 ```bash
 testsprite test get "$TEST_ID" --output json
-testsprite test get "$TEST_ID" --dry-run --output json
 ```
 
 Generated test code is inspected in the Portal. The CLI has no stored-code reader.
@@ -240,7 +277,6 @@ A run is one launch of tests; each test in it has a result. `run` prints the run
 ```bash
 testsprite result list --run "$RUN_ID" --status failed,blocked
 testsprite result list --test "$TEST_ID" --limit 5 --output json
-testsprite result list --test "$TEST_ID" --env staging --dry-run
 ```
 
 | Flag              | With     | Meaning                                                                                                                                     |
@@ -270,7 +306,6 @@ testsprite result get "$RESULT_ID"
 testsprite result get "$RESULT_ID" --output json
 testsprite result get "$RESULT_ID" --out ".testsprite/results/$RESULT_ID"
 testsprite result get "$RESULT_ID" --out ".testsprite/results/$RESULT_ID" --failed-only
-testsprite result get "$RESULT_ID" --dry-run --out ".testsprite/results/$RESULT_ID"
 ```
 
 With `--out <dir>` it downloads instead of printing, and stdout lists what it wrote (JSON `{ dir, written, failed }`):
@@ -290,7 +325,6 @@ With `--out <dir>` it downloads instead of printing, and stdout lists what it wr
 - A file that sends no data for `--request-timeout` seconds (default 120) is given up on without another try and listed under `failed`. The limit applies to each wait for data, not to the whole download, so a large video that keeps arriving is never cut off.
 - Up to four files download at once, each tried up to three times. A file that still fails is listed under `failed`, the rest and `result.json` are written, and the command exits `10`; run it again, since each read signs new links. When `<dir>` already holds a download of the same result, a file that fails keeps its earlier copy (`kept: true`, and `result.json` names it).
 - A `<dir>` holding a name the filesystem takes for one this command writes (`RESULT.JSON`, `Steps/` on a case-insensitive disk) is refused (exit 5) with nothing changed. If the new files cannot be moved in and the earlier ones cannot all be put back, the command exits `1` and names the `.earlier` folder that holds them.
-- `--dry-run` lists what it would write and writes nothing.
 
 ### Write commands
 
@@ -308,10 +342,10 @@ A project is a name, a type (`frontend` or `backend`) and the settings its agent
 testsprite project create --type frontend --name "Checkout"
 ```
 
-Set `PROJECT_ID` to the ID printed by this command. Replace the staging URL with your app's address.
+Set `PROJECT_ID` to the ID printed by this command for `project update`; the folder remembers the project, so `project env create` needs no `--project`. Replace the staging URL with your app's address.
 
 ```bash
-testsprite project env create "$PROJECT_ID" --name default --url https://staging.example.com
+testsprite project env create --name default --url https://staging.example.com
 testsprite project update "$PROJECT_ID" --name "Checkout redesign"
 testsprite project update "$PROJECT_ID" --test-id-attributes data-element,data-testid
 ```
@@ -322,10 +356,10 @@ testsprite project update "$PROJECT_ID" --test-id-attributes data-element,data-t
 testsprite project create --type frontend --name "Checkout"
 ```
 
-Set `PROJECT_ID` to the returned ID. In the app repository, save the local environment.
+In the app repository, save the local environment; the folder remembers the project `project create` made, so no `--project` is needed.
 
 ```bash
-testsprite project env create "$PROJECT_ID" --name local --url "http://localhost:$PORT"
+testsprite project env create --name local --url "http://localhost:$PORT"
 ```
 
 In another terminal, start the tunnel and leave it running: the agent's browser opens your app through it. Without one, the agent stops and asks you to start it; then run `testsprite reply "The tunnel is running."`.
@@ -337,7 +371,7 @@ testsprite tunnel start
 Back in the first terminal, ask the agent to plan coverage; `--diff` attaches your change.
 
 ```bash
-testsprite plan "cover checkout" --diff --project "$PROJECT_ID"
+testsprite plan "cover checkout" --diff
 ```
 
 Review the proposed plan and apply it when you are ready to save the tests.
@@ -357,7 +391,7 @@ Creation performs **no exploration**: the agent explores the app when you `plan`
 Portal runs of a local environment are **BLOCKED for free** until a public environment is the project's default:
 
 ```bash
-testsprite project env create "$PROJECT_ID" --name staging --url https://staging.example.com --set-default
+testsprite project env create --name staging --url https://staging.example.com --set-default
 ```
 
 Select the environment you want for each run. See [local frontend testing and tunnels](#local-frontend-testing-and-tunnels).
@@ -366,37 +400,44 @@ Select the environment you want for each run. See [local frontend testing and tu
 
 An **environment** is a named bundle of "how to reach and log in to the app": a URL, a test account (username + password), auto-auth and OTP settings. A project's **default environment** is what a run without `--env` or a run-time target uses: the first environment you create becomes it, and `set-default` moves it. Environments are named (unique within the project), and `run --env <name>` selects one.
 
+Every `project env` command takes its project as `--project <id>`. Without the flag it uses `TESTSPRITE_PROJECT_ID`, else the project this folder last worked on (`project create` and `plan` remember it), and then prints `Project: <name> (<id>), the one last used in this folder; pass --project for another.` on stderr. Until 0.18 the project was the first argument; a command given it that way exits 5 and names the new form.
+
 ```bash
+export TESTSPRITE_PROJECT_ID="$PROJECT_ID"   # or run these in the folder that created the project, or pass --project "$PROJECT_ID"
+
 # What does this project have?
-testsprite project env list "$PROJECT_ID"
-testsprite project env get "$PROJECT_ID" staging
+testsprite project env list
+testsprite project env get staging
 
 # Read the test account passwords from local files you supply.
-testsprite project env create "$PROJECT_ID" --name staging --url https://staging.your-app.com \
+testsprite project env create --name staging --url https://staging.your-app.com \
   --username qa@your-app.com --password-file ./staging-pw.txt
 
 # A web app that only runs on your own machine (frontend projects only).
-testsprite project env create "$PROJECT_ID" --name local-dev --url http://localhost:5173 \
+testsprite project env create --name local-dev --url http://localhost:5173 \
   --username dev@your-app.com --password-file ./local-pw.txt
 testsprite run "$TEST_ID" --env local-dev
 
 # Update the staging environment and make it the default
-testsprite project env update "$PROJECT_ID" staging --url https://staging2.your-app.com
-testsprite project env update "$PROJECT_ID" staging --rename preview
-testsprite project env update "$PROJECT_ID" preview --clear-credentials
-testsprite project env update "$PROJECT_ID" preview --var REGION=west --var TENANT=trial
-testsprite project env set-default "$PROJECT_ID" preview
+testsprite project env update staging --url https://staging2.your-app.com
+testsprite project env update staging --rename preview
+testsprite project env update preview --clear-credentials
+testsprite project env update preview --var REGION=west --var TENANT=trial
+testsprite project env set-default preview
 ```
 
 To remove the local environment when you no longer use it:
 
 ```bash
-testsprite project env delete "$PROJECT_ID" local-dev --confirm
+testsprite project env delete local-dev --dry-run   # what still points at it
+testsprite project env delete local-dev --confirm
 ```
 
-`create` needs `--url <url>`; `--local <port>` is shorthand for `--url http://localhost:<port>`. Supported HTTP loopback origins are ordinary environment URLs: `localhost`, `127.0.0.1` and `[::1]`, with an explicit port; the app's entry path may follow (`--url http://localhost:3000/app`), a query, fragment or credentials may not. The deprecated `--local-host` override remains accepted. An optional trailing `/` is preserved; HTTPS, a missing port, other `127.x` hosts, unspecified, LAN, link-local and metadata addresses are refused. A loopback environment is frontend-only: on a backend project the CLI refuses it before probing the port, since a backend project's environment must point at a publicly deployed API. For a frontend project the port is probed before saving, unless `--skip-preflight` is given. `update --url http://localhost:<port>` (or `--local <port>`) changes the stored origin; existing URLs are never normalized or merged. Run a saved environment with `run --env <name>`: its loopback URL opens a tunnel automatically. Saving a local address prints a reminder to run `testsprite tunnel start` in another terminal before `testsprite plan`, since the agent reaches the app only through that tunnel. Passwords come from `--password-file` and are never printed back. `delete` refuses the default environment; deleting any other is a soft delete, so run history keeps naming it.
+The preview lists the schedules pinned to the environment and the test lists that use it. Those are not deleted; they are left pointing at an environment that no longer exists. For the project default it says the delete would be refused.
 
-`get` shows the environment id, name, URL, default status, safe login mode and variables without a password. An older server without the get route returns a clear `UNSUPPORTED` error (exit 7). When creating a frontend environment, choose its mode with `--sign-in public|account|otp|manual`. Change an existing environment’s sign-in mode in the Portal. For OTP, set `--otp-channel email` or `--otp-channel sms`. With manual sign-in, set the reuse window with `--session-ttl <seconds|never>` and capture the login in the Portal. OTP and manual sign-in require a public environment. A manual (SSO) environment shows whether its login is usable (signed in until when, not logged in yet, or expired) and its `session-ttl`; `list` adds the same state to the AUTH column. `get` also prints `portal:`, the environment's page in the Portal, where a manual login is captured. `--output json` returns the server response, including the environment id and `variables`; text `list` stays compact. `update --clear-credentials` removes the username and password and disables account login; it cannot be combined with `--username`, `--password` or `--password-file`.
+`create` needs `--url <url>`. Supported HTTP loopback origins are ordinary environment URLs: `localhost`, `127.0.0.1` and `[::1]`, with an explicit port; the app's entry path may follow (`--url http://localhost:3000/app`), a query, fragment or credentials may not. An optional trailing `/` is preserved; HTTPS, a missing port, other `127.x` hosts, unspecified, LAN, link-local and metadata addresses are refused. A loopback environment is frontend-only: on a backend project the CLI refuses it before probing the port, since a backend project's environment must point at a publicly deployed API. For a frontend project the port is probed while saving: when nothing listens there the environment is still saved and a warning goes to stderr, in every output mode. A run on it is what refuses a dead port. `update --url http://localhost:<port>` changes the stored origin; existing URLs are never normalized or merged. Run a saved environment with `run --env <name>`: its loopback URL opens a tunnel automatically. Saving a local address prints a reminder to run `testsprite tunnel start` in another terminal before `testsprite plan`, since the agent reaches the app only through that tunnel. Passwords come from `--password-file` and are never printed back. `delete` refuses the default environment; deleting any other is a soft delete, so run history keeps naming it.
+
+`get` shows the environment id, name, URL, default status, how it signs in and its variables, never a password. An older server without the get route returns a clear `UNSUPPORTED` error (exit 7). When creating a frontend environment, choose its mode with `--sign-in public|account|otp|manual`. Change an existing environment’s sign-in mode in the Portal. For OTP, set `--otp-channel email` or `--otp-channel sms`. With manual sign-in, set the reuse window with `--session-ttl <seconds|never>` and capture the login in the Portal. OTP and manual sign-in require a public environment. Text output prints one `signIn:` line: the mode, followed in parentheses by the account it uses, the stored username for `account` or the provisioned inbox for `otp` (`signIn: account (member@example.com)`). A manual (SSO) environment adds `session:` (signed in until when, not logged in yet, or expired) and `session-ttl:`; `list` shows the mode and that state in the AUTH column and the account in ACCOUNT. `get`, `create`, `update` and `set-default` also print `portalUrl:`, the environment's page in the Portal, where a manual login is captured. `--output json` returns the server response, including the environment id, `signIn: { mode, username, session? }` and `variables`; text `list` stays compact. `update --clear-credentials` removes the username and password and disables account login; it cannot be combined with `--username`, `--password` or `--password-file`.
 
 Use repeatable `--var KEY=VALUE` on `env create` and `env update` to set frontend environment variables. Update merges by key. The first `=` separates key from value, so `--var TOKEN_HINT=a=b` stores `a=b`. Keys must match `^[A-Za-z_][A-Za-z0-9_]{0,63}$` and cannot be `url`, `username`, `password`, `authType`, `credential`, `memory_hints`, `rerun_context`, `__proto__`, `constructor` or `prototype` (case-sensitive). At most 50 keys fit in one environment; a value is limited to 4096 UTF-8 bytes and the total to 32 KiB. Values are plain text in `get` and JSON, so do not use variables for secrets.
 
@@ -407,18 +448,18 @@ Create and update require the server response to confirm requested `--var` value
 A backend project's environment carries how runs sign in to the API under test, the way the project's agent writes it in `environments/<name>.md`: a static credential, the extra headers every request carries, or a sign-in that refreshes the credential. The Portal's environment card edits the same fields, saved through the same server path, so a CLI change and a Portal change produce the same environment. Which endpoint needs which header is decided in the Portal.
 
 ```bash
-# Supply the credential and header files for your backend test account.
-testsprite project env update "$PROJECT_ID" staging --auth bearer --credential-file ./token.txt
-testsprite project env update "$PROJECT_ID" review --auth basic --credential-file ./basic.txt
-testsprite project env create "$PROJECT_ID" --name prod --url https://api.example.com \
+# Supply the credential and header files for your backend test account (project set as above).
+testsprite project env update staging --auth bearer --credential-file ./token.txt
+testsprite project env update review --auth basic --credential-file ./basic.txt
+testsprite project env create --name prod --url https://api.example.com \
   --auth apikey --credential-file ./key.txt --header "X-Org-Id: 123"
-testsprite project env update "$PROJECT_ID" staging --auth none   # send none
+testsprite project env update staging --auth none   # send none
 
 # Extra request headers: replace the stored set; secret values from a file
-testsprite project env update "$PROJECT_ID" staging --header "X-Org-Id: 123" --header-file ./secret-headers.txt
+testsprite project env update staging --header "X-Org-Id: 123" --header-file ./secret-headers.txt
 
 # A sign-in that refreshes the credential
-testsprite project env update "$PROJECT_ID" staging --auto-auth-file ./login.json
+testsprite project env update staging --auto-auth-file ./login.json
 ```
 
 - For Basic authentication, put a UTF-8 `username:password` pair or its Base64 encoding in the credential file. A file keeps the credential out of your shell history.
@@ -446,11 +487,21 @@ For a frontend `ci run` with `--target-url` and no `--env`, TestSprite reuses an
 
 #### `testsprite project delete <project-id>`
 
-Permanently delete a project and **everything under it** — its frontend/backend sub-projects, all their tests, and backend fixtures (mirrors the Portal's cascade delete). There is **no restore window**. `--confirm` is required (the CLI never prompts); absent it, the CLI exits 5 with a local validation error. `--dry-run` previews the response shape without a network call. Exit codes: 0 success, 3 auth, 4 not found (or already deleted), 5 validation.
+Permanently delete a project and **everything under it** — its frontend/backend sub-projects, all their tests, and backend fixtures (mirrors the Portal's cascade delete). There is **no restore window**. `--confirm` is required (the CLI never prompts); absent it, the CLI exits 5 with a local validation error. `--dry-run` lists what would be deleted with the project and deletes nothing; it needs no `--confirm`. Exit codes: 0 success, 3 auth, 4 not found (or already deleted), 5 validation.
 
-```bash
-testsprite project delete "$PROJECT_ID" --dry-run --output json
+```console
+$ testsprite project delete "$PROJECT_ID" --dry-run
+[dry-run] Nothing was deleted.
+Deleting project CLI Dogfood · Prod smoke (7e8393dd-7edc-4729-ae04-7d959ac54eea) would delete:
+  2 tests and their results
+  1 environment: default
+  0 schedules
+2 test lists would lose tests (the lists stay):
+    CLI Dogfood · Daily smoke (0558c2f9-becf-4f22-b5f6-ea1c64ec7fef): 2 tests
+    CLI Dogfood · Weekly full (57b355e4-63c1-467d-8f3d-bed86bee1db6): 2 tests
 ```
+
+Test lists belong to the workspace, so they are not deleted with a project; they lose its tests. A run still in flight is listed too.
 
 To permanently delete the selected project:
 
@@ -528,23 +579,23 @@ Put lifecycle flags after the child: `run wait <run-id> --timeout 600`.
 Launch-only flags before `wait` or `cancel` are rejected; global options such as
 `--output json` may precede the child.
 
-Run JSON has the same shape for named tests, project selections, saved test lists and `run wait`. Each `runs[]` entry identifies an execution by `runId`. Each `results[]` entry identifies a test result by `resultId` and carries its `runId`, status and title when known. A dispatch receipt can have an empty results list while the server enumerates the run. Waiting adds a count-only `summary`. A completed failing run exits 1 and includes its results. Only a timeout or interruption that leaves work unfinished adds `partial: true`. Use `testsprite result get <result-id>` for steps, video, screenshots, traceback and failure details. In text mode each run prints `Dashboard: <url>`, its page in the Portal, when the server sends one (`runs[].dashboardUrl` in JSON); a saved list launched without `--wait` prints none, and `run wait <run-id>` does.
+Run JSON has the same shape for named tests, project selections, saved test lists and `run wait`. Each `runs[]` entry identifies an execution by `runId`. Each `results[]` entry identifies a test result by `resultId` and carries its `runId`, status and title when known. A dispatch receipt can have an empty results list while the server enumerates the run. Waiting adds a count-only `summary`. A completed failing run exits 1 and includes its results. Only a timeout or interruption that leaves work unfinished adds `partial: true`. Use `testsprite result get <result-id>` for steps, video, screenshots, traceback and failure details. In text mode each run prints `portalUrl: <url>`, its page in the Portal, when the server sends one (`runs[].portalUrl` in JSON); a saved list launched without `--wait` prints none, and `run wait <run-id>` does.
 
 Waiting reads the execution's result listing until its authoritative `run.status` is `finished`. Passed results do not finish a run during the gap before integration tests appear. A cancelled execution fails even when its existing results all passed or no results exist. The summary counts each test result once and includes one skipped row per undispatched test. Nonzero counts for blocked and cancelled results and result-read errors appear as `blocked`, `cancelled` and `errors`. Execution-level failures appear separately in `runFailures`. Results with a block explanation carry `TEST_BLOCKED` or a more specific dispatch reason in `errorCode`. Exit 0 means passed, 1 means failed/blocked/cancelled, and 7 means timeout. A deadline or interrupt preserves the latest results and acknowledged launch receipts. Ordinary waits detach with `run wait <run-id>` and `run cancel <run-id>` guidance; owned tunnels cancel unfinished owned executions before closing.
 
 **Several IDs and dependencies.** `run <id> <id> …` groups IDs by project and sends exactly one request per project, without chunking or client dispatch pacing. Each named project selection has a 5000-ID payload limit; exceeding it fails before dispatch. Unfiltered public `run --project <id>` sends no `testIds`, leaving selection to the server. `--skip-dependencies` requests only the selected backend tests; the server owns dependency expansion and dispatch.
 
-If a later request fails, output retains earlier launch receipts. `notRunProjects` names projects not launched; `unconfirmedProjects` identifies requests that may have started but returned no receipt, with their per-project request keys. Inspect those projects before retrying. To replay the original command, pass the top-level `retryIdempotencyKey` to `--idempotency-key`. Server error messages, actions and details are preserved. No later project is submitted after a failure.
+If a later request fails, output retains earlier launch receipts. `notRunProjects` names projects not launched; `unconfirmedProjects` identifies requests that may have started but returned no receipt. Inspect those projects before retrying: running the command again is a new request. Server error messages, actions and details are preserved. No later project is submitted after a failure.
 
 **Queueing and held tests.** The server queues execution work and applies `--max-concurrency` to each execution. `blocked[]` identifies seeded blocked results; `held[]` identifies tests already owned by another run. Waiting can join only verified matching held results, scoped to their result IDs. Incompatible held work is retained with a separate skipped diagnostic; CI's `--fail-on-skipped` controls that gate. No held work is resubmitted. `--allow-empty` explicitly permits a launch with no newly dispatched tests.
 
 `run --project <id>` runs the project's tests, including later integration work, on the environment `--env` names (the project's default when omitted). A CI pull-request preview clones that environment with the preview target and runs against the clone.
 
-With a project selection, `--filter <substr>` narrows the selection to test names containing a non-empty substring (case-insensitive); omit the flag to run every project test. An explicitly empty value (`--filter ""` or `--filter=`) fails with `VALIDATION_ERROR` / exit **5** before any request, including on `--dry-run` paths. Non-empty values are used as written, including whitespace.
+With a project selection, `--filter <substr>` narrows the selection to test names containing a non-empty substring (case-insensitive); omit the flag to run every project test. An explicitly empty value (`--filter ""` or `--filter=`) fails with `VALIDATION_ERROR` / exit **5** before any request, including with `--dry-run`. Non-empty values are used as written, including whitespace.
 
 `testsprite run list` — a literal `list` where a test id goes — is a usage error (exit 5), not a run against a test named "list": there is no `run list` subcommand. It points you at `result list --test <test-id>`, which lists a test's results across runs.
 
-The server decides whether a fresh run heals drifted generated code. When healing is on, the agent re-authors stale code and runs the new version instead of replaying a script that can only fail, and saves the new code as the test's stored version. Code a person wrote (a hand-edit in the portal) is never re-authored: it runs as written. There is no flag for this on `run`; the launch's `autoHeal` in `--output json` says what the server decided.
+The server decides whether a fresh run heals drifted generated code. When healing is on, the agent re-authors stale code and runs the new version instead of replaying a script that can only fail, and saves the new code as the test's stored version. Code a person wrote (a hand-edit in the portal) is never re-authored: it runs as written. There is no flag for this on `run`, and the run's output does not report it.
 
 ```bash
 # Trigger and return immediately
@@ -553,7 +604,7 @@ testsprite run "$TEST_ID" --output json
 # Trigger on a named environment and wait for terminal status
 testsprite run "$TEST_ID" --env staging --wait --timeout 600 --output json
 
-# Dry-run previews the project request without dispatch or tunnel writes
+# Preview: what would start, where, and the estimated credits. Starts nothing.
 testsprite run "$TEST_ID" --dry-run --output json
 
 # Batch run with JUnit XML for CI (sidecar; --output json unchanged)
@@ -582,11 +633,11 @@ Tunnels are frontend-only and need `run:tunnel`; a scope refusal names the missi
 
 An unknown environment name is a validation error. `--env` is accepted by project and named-test selection; saved lists use their pinned environment mappings.
 
-**Reachability before launch.** Before a local environment's tunnel opens, the CLI checks that something listens on its port; a dead port is refused with exit 5 before anything is charged. `ci run --target-url` probes its preview from the machine running the command: a confirmed DNS failure, refused connection, gateway error or redirect to a protected Vercel login stops dispatch with exit 5, and an inconclusive probe prints a warning. `--skip-preflight` skips either check.
+**Reachability before launch.** Before a local environment's tunnel opens, the CLI checks that something listens on its port; a dead port is refused with exit 5 before anything is charged. `ci run --target-url` probes its preview from the machine running the command: a confirmed DNS failure, refused connection, gateway error or redirect to a protected Vercel login stops dispatch with exit 5, and an inconclusive probe prints a warning. Neither check can be skipped; in CI, `--wait-for-status <name>` waits until the preview is up.
 
 If a project launch receipt reports an unexpected target URL or environment, or a concurrency limit above the one requested, the CLI exits 7 (`UNSUPPORTED`). With `--output json`, read `error.details.field` on stderr (`targetUrl`, `environment`, `previewName` for a CI preview, or `maxConcurrency`). Use `error.details.runId` to inspect the execution before retrying.
 
-For a retry of the same command, pass the single key printed to stderr as `--idempotency-key`. A single-project launch uses this key unchanged. Multiple projects get deterministic project-specific suffixes, shortened with a digest when needed to stay within 256 characters. There are no chunk suffixes. Reuse the same key only with the same request body; changing a tunnel binding changes the body and can produce an idempotency mismatch. Inspect an unconfirmed launch before retrying.
+A launch request is not sent again after a connection failure or a server error. When no answer comes back, or the server answers with a 5xx, the project is reported under `unconfirmedProjects`: the run may have started. Inspect an unconfirmed launch before running the command again.
 
 **When a wait fails**, inspect stdout for acknowledged executions and test outcomes, and stderr for the error code and recovery hint. A transient throttle can be retried up to the wait deadline. A standing rate limit exits 11. When a saved list leaves members undispatched, check their individual reasons and address them before launching again. [Exit codes](#exit-codes)
 
@@ -594,7 +645,7 @@ For a retry of the same command, pass the single key printed to stderr as `--ide
 
 A tunnel connects the cloud frontend runner to an app running on your machine. Ordinary test credits apply. The API key needs `run:tunnel` as well as permission to run tests. Check the workspace balance with `testsprite usage`.
 
-**Transport security and bounded retry.** The control plane is WebSocket over TLS at `wss://control.tun.testsprite.com/ws`. The data plane carries both the tunnel secret and proxied traffic over TLS at `data.tun.testsprite.com:443`, with the certificate verified by Node's default trust store: its bundled Mozilla roots, plus certificates supplied through `NODE_EXTRA_CA_CERTS` and the system CAs when Node is started with `--use-system-ca`. Node 20 retains `NODE_EXTRA_CA_CERTS` when explicit roots are also configured. Certificate verification cannot be disabled, and the CLI never falls back from TLS to plaintext. On a network that re-signs TLS, export your organisation's root CA to a PEM file and set `NODE_EXTRA_CA_CERTS=/path/to/ca.pem` before running `testsprite`. Plaintext connects and TLS handshakes each have a 10-second timeout. The first failed attempt opens a **60-second** retry episode. A successful `TunnelHello` write does not establish the session: only the first inbound tunnel stream or a socket that remains open for 5 seconds after the hello ends the episode. The deadline remains armed across backoff and later attempts, destroys any in-flight socket when it expires, reports one terminal data-plane error, and stops the client. An owned tunnel run is then cancelled (the server attempts a refund) and the command exits **10**; `tunnel start` exits **10**. Intentional shutdown reports no data-plane error. When a self-hosted or older TestSprite server does not advertise a TLS endpoint, the CLI instead prints a one-time warning and uses the legacy plaintext data port **7400** under the same retry rules. `tunnel start` makes the selected mode visible as `transport: tls` or `transport: plaintext`.
+**Transport security and bounded retry.** The control plane is WebSocket over TLS at `wss://control.tun.testsprite.com/ws`. The data plane carries both the tunnel secret and proxied traffic over TLS at `data.tun.testsprite.com:443`, with the certificate verified by Node's default trust store: its bundled Mozilla roots, plus certificates supplied through `NODE_EXTRA_CA_CERTS` and the system CAs when Node is started with `--use-system-ca`. Node 20 retains `NODE_EXTRA_CA_CERTS` when explicit roots are also configured. Certificate verification cannot be disabled, and the CLI never falls back from TLS to plaintext. On a network that re-signs TLS, export your organisation's root CA to a PEM file and set `NODE_EXTRA_CA_CERTS=/path/to/ca.pem` before running `testsprite`. Plaintext connects and TLS handshakes each have a 10-second timeout. The first failed attempt opens a **60-second** retry episode. A successful `TunnelHello` write does not establish the session: only the first inbound tunnel stream or a socket that remains open for 5 seconds after the hello ends the episode. The deadline remains armed across backoff and later attempts, destroys any in-flight socket when it expires, reports one terminal data-plane error, and stops the client. An owned tunnel run is then cancelled (the server attempts a refund) and the command exits **10**; `tunnel start` exits **10**. Intentional shutdown reports no data-plane error. When an older TestSprite server does not advertise a TLS endpoint, the CLI instead prints a one-time warning and uses the legacy plaintext data port **7400** under the same retry rules. `tunnel start` makes the selected mode visible as `transport: tls` or `transport: plaintext`.
 
 ```bash
 # A saved loopback environment opens a tunnel and waits automatically
@@ -611,20 +662,18 @@ testsprite run "$TEST_ID" --env local-dev --timeout 1800
 | `--max-concurrency <n>`       | With a tunnel, the server dispatch limit for each project execution: 1–15, default **5**. The command has one shared wait deadline; no client-side capacity loop splits the limit. |
 | `--tunnel-client <client-id>` | Borrows the non-secret client id from `tunnel start` for the selected local environment. Still implies waiting, but ownership stays with the separate tunnel process.              |
 | `--timeout <seconds>`         | 1–3600; default **600** for ordinary waits, **1200** for tunnel runs, including adopted tunnels.                                                                                   |
-| `--no-cancel-on-interrupt`    | For tunnel runs; opts out of automatic cancellation when an owned tunnel closes or a borrowed tunnel's owner disappears. The run can no longer reach the app and remains billable. |
-| `--skip-preflight`            | Skips the local port probe. Normally a dead port is refused before minting a tunnel or charging a run (exit 5). It does not bypass flag, scope, or backend preconditions.          |
 
-The flags and limits above describe named-test and project runs. A [saved test list](#test-lists-testlist) opens a tunnel from its configured environment. For a list with a tunnel, `--max-concurrency` accepts 1–10 (default 5), and `--timeout` defaults to 600 seconds. List mode does not accept `--tunnel-client` or `--no-cancel-on-interrupt`.
+The flags and limits above describe named-test and project runs. A [saved test list](#test-lists-testlist) opens a tunnel from its configured environment. For a list with a tunnel, `--max-concurrency` accepts 1–10 (default 5), and `--timeout` defaults to 600 seconds. List mode does not accept `--tunnel-client`.
 
 **Concurrency.** Run several frontend tests with `run <id> <id> …` or all frontend tests in a project with `run --project <id>`; a local environment, selected with `--env <name>` or as the project default, opens one tunnel. One invocation mints one binding and sends one launch request per project, with at most 5000 named IDs and no client chunking. `--max-concurrency` is the server limit for **each execution** (1–15, default **5**); it is not a shared budget divided across runs. `run --project <id>` on a local environment reports backend tests as skipped. A user can have **5 live tunnel bindings**. The `tunnel_binding_limit` reason is exit 11 and is **not auto-retried**: stop an unused tunnel or reuse an existing one with `--tunnel-client` before retrying. Ctrl-C cancels owned unfinished executions by default and prints one partial JSON object with acknowledged native references, cancellation receipts and unattempted or unconfirmed projects; tunnel loss also cancels owned work and exits 10. A backend that does not confirm the tunnel or an effective cap no greater than requested has its acknowledged owned executions cancelled, and the command exits 7. The minted client ID is printed before connecting so a failed connection still identifies the binding.
 
 **Login and execution.** Tunnels serve frontend tests. Backend tests never use one: a backend project cannot store a local environment, and a tunnel batch skips backend tests whose own selected environment is loopback and lists their IDs in `skipped`. Public-environment backend tests dispatch normally. The project environment's username/password are passed to the cloud agent, which logs in inline through the tunnel. OTP environments are refused **before charge** with exit 6 (`tunnel-otp-auth-unsupported`). Tunnel runs always use the agent path, never saved-code replay, and **do not overwrite the test's saved code**. Test-list tunnel launches use one `--timeout` deadline and have no client capacity waits. Distinct effective target URLs may form separate requests, each with the same requested server cap. Test-list responses must confirm the tunnel client ID and a positive integer effective cap no greater than requested; a missing or invalid confirmation causes owned executions to be cancelled and exits with a clear error.
 
-**Timeout, cancellation, and refunds.** Local runs share one `--timeout` deadline across whole executions, including queued work and later integration results. There are no per-test timers, wave allowances or client-side concurrency shares. When an owned tunnel stops waiting before execution completion, the CLI cancels its unfinished owned executions by default and closes the tunnel. This includes deadline expiry (exit 7), Ctrl-C (exit 130), and non-terminal polling or tunnel failures. Cancellation can race completion or fail; read the reported outcome instead of assuming it succeeded. The server attempts settlement for cancelled results regardless of test type; each `refund` reports `refunded`, `not_charged` or `failed`, and a failed refund can be retried by cancelling the same run again. Finished verdicts are not replaced. After an owned local timeout, start a **new** run with `testsprite run <test-id> --env <name> --timeout 1800`; `run wait` cannot restore the closed tunnel. `--no-cancel-on-interrupt` detaches instead, but does not keep an owned tunnel alive.
+**Timeout, cancellation, and refunds.** Local runs share one `--timeout` deadline across whole executions, including queued work and later integration results. There are no per-test timers, wave allowances or client-side concurrency shares. When an owned tunnel stops waiting before execution completion, the CLI cancels its unfinished owned executions and closes the tunnel. This includes deadline expiry (exit 7), Ctrl-C (exit 130), and non-terminal polling or tunnel failures. Cancellation can race completion or fail; read the reported outcome instead of assuming it succeeded. The server attempts settlement for cancelled results regardless of test type; each `refund` reports `refunded`, `not_charged` or `failed`, and a failed refund can be retried by cancelling the same run again. Finished verdicts are not replaced. After an owned local timeout, start a **new** run with `testsprite run <test-id> --env <name> --timeout 1800`; `run wait` cannot restore the closed tunnel.
 
-A borrowed `--tunnel-client` run is not cancelled on Ctrl-C/SIGTERM: the borrower detaches, never closes or deletes the adopted tunnel, and `run wait <run-id>` can resume polling while the owner keeps it alive. If liveness reports that the owner is gone while the run is non-terminal, the borrower cancels **its own run** exactly as an owned doomed run does. The message names the run id and the observed result (`cancelled`, `already finished`, or `skipped`), then points to the run read before a retry. For a frontend test cancelled before a terminal verdict the server attempts a refund; read the reported `refund`. `--no-cancel-on-interrupt` skips the owner-gone cancel too, leaving the run executing and billable without a working tunnel.
+A borrowed `--tunnel-client` run is not cancelled on Ctrl-C/SIGTERM: the borrower detaches, never closes or deletes the adopted tunnel, and `run wait <run-id>` can resume polling while the owner keeps it alive. If liveness reports that the owner is gone while the run is non-terminal, the borrower cancels **its own run** exactly as an owned doomed run does. The message names the run id and the observed result (`cancelled`, `already finished`, or could not be cancelled), then points to the run read before a retry. For a frontend test cancelled before a terminal verdict the server attempts a refund; read the reported `refund`.
 
-**Retargeting a local case.** Cloud runs such as Portal Run and schedules cannot reach a loopback environment and are **free BLOCKED** with reason `tunnel-required`. A CLI frontend run opens a tunnel when the resolved saved environment is loopback. Select another environment with `--env <name>` (for example `run <test-id> --env staging`). For a project whose default environment is loopback, add a public environment and make it the default (`project env create <id> --name staging --url https://… --set-default`) to enable Portal runs.
+**Retargeting a local case.** Cloud runs such as Portal Run and schedules cannot reach a loopback environment and are **free BLOCKED** with reason `tunnel-required`. A CLI frontend run opens a tunnel when the resolved saved environment is loopback. Select another environment with `--env <name>` (for example `run <test-id> --env staging`). For a project whose default environment is loopback, add a public environment and make it the default (`project env create --project <id> --name staging --url https://… --set-default`) to enable Portal runs.
 
 #### `testsprite tunnel start` / `list` / `status` / `stop`
 
@@ -653,11 +702,11 @@ testsprite tunnel stop --all --confirm
 
 `tunnel list` shows every live binding for this account, with its client id, connection status, creation time and expiry; `unknown` means TestSprite could not check the connection at that moment. JSON returns `{ tunnels: [...] }`. An empty list succeeds. Listing needs `run:tunnel` (auth exit 3); an older server without the route returns exit 4 with guidance to stop a known id or wait for expiry.
 
-`tunnel status <uuid>` and `tunnel stop <uuid>` require a UUID; a non-UUID is rejected locally with exit 5, including under `--dry-run`. Status returns exit 0 even for an explicit `offline` response; an absent binding is exit 4, and an API/transport failure is reported as an error rather than relabelled offline.
+`tunnel status <uuid>` and `tunnel stop <uuid>` require a UUID; a non-UUID is rejected locally with exit 5. Status returns exit 0 even for an explicit `offline` response; an absent binding is exit 4, and an API/transport failure is reported as an error rather than relabelled offline.
 
-Stop is idempotent and prints **`Tunnel credential <uuid> revoked (or already absent).`**; JSON stays `{ clientId, deleted: true }`. A running `tunnel start` exits **10** immediately on the server's revocation close, with its approximately **15-second** status cadence as a backstop. Stop itself does not issue run cancellation; an attached borrower that observes the owner gone cancels its own non-terminal run unless `--no-cancel-on-interrupt` was passed.
+Stop is idempotent and prints **`Tunnel credential <uuid> revoked (or already absent).`**; JSON stays `{ clientId, deleted: true }`. A running `tunnel start` exits **10** immediately on the server's revocation close, with its approximately **15-second** status cadence as a backstop. Stop itself does not issue run cancellation; an attached borrower that observes the owner gone cancels its own non-terminal run.
 
-Hit the tunnel limit? List your bindings with `testsprite tunnel list`, then stop an unused one with `testsprite tunnel stop <client-uuid>`. `testsprite tunnel stop --all --confirm` revokes every live binding on the account, including bindings owned by another terminal or CI job. It deletes sequentially, reports each result, and exits 1 if any stop fails. `testsprite --dry-run tunnel stop --all` uses sample ids and makes no real deletion; run `tunnel list` to see the actual bindings before confirming.
+Hit the tunnel limit? List your bindings with `testsprite tunnel list`, then stop an unused one with `testsprite tunnel stop <client-uuid>`. `testsprite tunnel stop --all --confirm` revokes every live binding on the account, including bindings owned by another terminal or CI job. It deletes sequentially, reports each result, and exits 1 if any stop fails. Run `tunnel list` to see the bindings before confirming.
 
 A second `tunnel start` or process using the same credential takes over, and the first exits **10**. Dev servers can take a minute per page through the tunnel; for a heavy dev server, test a built server with `npm run build`, then the framework's preview/start command.
 
@@ -729,7 +778,7 @@ testsprite testlist list                                  # all lists visible to
 testsprite testlist list --output text                    # aligned table (ID / NAME / CASES / LAST RUN / UPDATED)
 testsprite testlist get "$LIST_ID"                         # the list with its cases + pass/fail stats
 
-# Write (each mutation takes an auto-minted Idempotency-Key; pass --idempotency-key to control it)
+# Write (each request is sent once)
 testsprite testlist create --name "Checkout smoke" \
   --project-env "${PROJECT_ID}:staging" --project-env "${SECOND_PROJECT_ID}:prod"
 testsprite testlist update "$LIST_ID" --name "Renamed"     # rename
@@ -752,8 +801,16 @@ testsprite testlist remove "$LIST_ID" "$TEST_ID" "$SECOND_TEST_ID"
 
 To delete the list and its schedules:
 
-```bash
-testsprite testlist delete "$LIST_ID" --confirm
+```console
+$ testsprite testlist delete "$LIST_ID" --dry-run
+[dry-run] Nothing was deleted.
+Deleting test list CLI Dogfood · Weekly full (57b355e4-63c1-467d-8f3d-bed86bee1db6) would delete:
+  3 schedules:
+    CLI Dogfood · Weekly full (699a6bc3-24b5-4184-b295-8ae4c15f8b8d)
+    verify fixes · weekly-full (c348297e-3a82-48ca-b0f9-55155a465871)
+    verify fixes · weekly-full-2 (1510d8d5-91fb-46cd-988f-6a0a7fa68a0d)
+Its tests stay in their projects.
+$ testsprite testlist delete "$LIST_ID" --confirm
 ```
 
 List mode uses each project's pinned environment or its default. Update a pin with `testlist update --project-env`. The launch takes its selection from list membership and any positional test IDs. Launch overrides such as `--env` are unavailable here. Use named or project selection when you need these options.
@@ -773,7 +830,7 @@ testsprite run --testlist "$LIST_ID" --wait --output json > run.json &&
   jq -e '.summary.total > 0 and .summary.skipped == 0' run.json
 ```
 
-Every mutation (`create`/`update`/`delete`/`add`/`remove`) is refused with a billing-hold envelope on a **paused** team workspace (matching the portal's read-only wall); `delete` also removes the list's schedules and their triggers, so it requires `--confirm`. All commands accept the global `--output json|text` and `--dry-run` (offline shape-accurate sample).
+Every mutation (`create`/`update`/`delete`/`add`/`remove`) is refused with a billing-hold envelope on a **paused** team workspace (matching the portal's read-only wall); `delete` also removes the list's schedules and their triggers, so it requires `--confirm`; `delete --dry-run` lists those schedules first. All commands accept the global `--output json|text`.
 
 ### Schedules (`schedule`)
 
@@ -787,7 +844,7 @@ testsprite schedule list                       # table: ID / NAME / STATUS / TAR
 testsprite schedule list --columns id,name,cron --no-header   # pick + reorder columns for scripts
 testsprite schedule get "$SCHEDULE_ID"          # one schedule, one field per line
 
-# Create (each mutation sends an auto-minted Idempotency-Key; pass --idempotency-key to control it)
+# Create (each request is sent once)
 testsprite schedule create --name "Nightly checkout" \
   --target-type testList --target-id "$LIST_ID" \
   --cron "0 3 * * *" --timezone America/New_York \
@@ -819,21 +876,19 @@ Text output derives `staging (pinned)`, `project default (inherits)` or `-` from
 
 **Cron.** `--cron` is a standard 5-field expression — `minute hour day-of-month month day-of-week` — where day-of-week is `0-7`, with both `0` and `7` meaning Sunday. Constrain day-of-month **or** day-of-week, not both. `--timezone` takes an IANA zone and defaults to `UTC`. `--start` (default: a few minutes from now) and `--end` (default: open-ended) take ISO 8601 instants.
 
-**The frequency is stated before the request, the cost as soon as the server prices it.** `create` — and `update --cron`, since retiming an existing schedule is the same order-of-magnitude mistake as creating one badly — print the frequency to stderr before sending, so a `*/5` typo is visible before it bills. The cost line follows the response, because the price comes from the API — except under `--dry-run`, which prints both offline against a canned figure:
+**The frequency is stated before the request.** `create` — and `update --cron`, since retiming an existing schedule is the same order-of-magnitude mistake as creating one badly — print the frequency to stderr before sending, so a `*/5` typo is visible before it bills:
 
 ```console
 $ testsprite schedule create --name Nightly --target-type project --target-id "$PROJECT_ID" \
-    --cron "0 3 * * *" --dry-run
+    --cron "0 3 * * *"
 This schedule will run ~30 time(s)/month (daily at 03:00). Each run is a full run. Check your balance with `testsprite usage`.
-[dry-run] sample response — not from the server
-Estimated cost: ~5 credits/run, ~152 credits/month, based on the target's current case count.
-id: sch_dryrun_2026
+id: 0eca91e7-bed8-491b-8845-8163f920574a
 environment: project default (inherits)
 ```
 
-Both lines also appear under `--dry-run`, so that is reproducible offline with no key exactly as shown — the id and the per-run figure are the canned dry-run sample; a real create prices the run from the API. Compare a mistyped `--cron "* * * * *"`, which reads `~43800 time(s)/month` and `~219000 credits/month` before anything is created.
+Compare a mistyped `--cron "* * * * *"`, which reads `~43800 time(s)/month` before the request is sent. A schedule can be paused or deleted at once, so `schedule` has no `--dry-run`.
 
-Outside `--dry-run` the cost line appears only when the API priced the run — no rate is invented locally. The per-run figure keeps up to two decimals, trailing zeros trimmed (rounding it to whole credits would stop the monthly total beside it from multiplying out); the monthly total is that price times the cron's frequency, rounded to whole credits, and is omitted for an expression the CLI cannot read. A cron it cannot read still gets the frequency advisory, naming the expression in place of a frequency.
+The cost line appears only when the API priced the run — no rate is invented locally. The per-run figure keeps up to two decimals, trailing zeros trimmed (rounding it to whole credits would stop the monthly total beside it from multiplying out); the monthly total is that price times the cron's frequency, rounded to whole credits, and is omitted for an expression the CLI cannot read. A cron it cannot read still gets the frequency advisory, naming the expression in place of a frequency.
 
 **Status: `ENABLED` / `PAUSED` / `AUTO_PAUSED`.** `PAUSED` is what `update --pause` produces. `AUTO_PAUSED` means the platform disabled the schedule itself after repeated failures — currently 10 consecutive finished runs in which no test passed — reported as its own status precisely so it is not read as someone having paused it, and `schedule get` adds an `autoPaused:` timestamp line. `update --resume` re-enables either, and clears that failure streak.
 
@@ -841,13 +896,13 @@ Outside `--dry-run` the cost line appears only when the API priced the run — n
 
 **`update` sends only the flags you passed.** With no field, no `--pause` and no `--resume` it exits 5 (`nothing to update`) rather than issuing an empty request; `--pause` together with `--resume` is refused (exit 5) rather than silently resolved to one of them. `--send-to` replaces the recipient list rather than adding to it.
 
-**`delete` requires `--confirm`** (exit 5 without it), matching every other destructive verb: it removes the schedule and its run history and stops it firing, with no restore window — recreating it starts a fresh schedule. `--dry-run` works without `--confirm`.
+**`delete` requires `--confirm`** (exit 5 without it), matching every other destructive verb: it removes the schedule and its run history and stops it firing, with no restore window — recreating it starts a fresh schedule.
 
-**Idempotency.** `create`, `update`, and `delete` each send an auto-minted `Idempotency-Key`, so a retried command cannot double-apply; `--idempotency-key <key>` sets it yourself (reuse the same key to retry safely). An auto-minted key is echoed to stderr under `--output json`, `--verbose`, or `--debug`.
+**Retries.** `create`, `update`, and `delete` are each sent once. After a connection failure or a 5xx answer the change may or may not have been applied: check `schedule list` before running the command again.
 
-**`schedule list` is not paginated.** It returns the full set, with no cursor flag, and takes `--columns <keys>` and `--no-header` for scripting. Every subcommand accepts the global `--output json|text` and `--dry-run`.
+**`schedule list` is not paginated.** It returns the full set, with no cursor flag, and takes `--columns <keys>` and `--no-header` for scripting. Every subcommand accepts the global `--output json|text`.
 
-Exit codes on top of the [shared set](#exit-codes): **7** schedules are not available on this account, **13** not available on your plan (`create` also uses 13 when the plan limit is reached), **4** schedule — or, for `create`, the target — not found, **6** idempotency conflict. Every subcommand's `--help` embeds its own list.
+Exit codes on top of the [shared set](#exit-codes): **7** schedules are not available on this account, **13** not available on your plan (`create` also uses 13 when the plan limit is reached), **4** schedule — or, for `create`, the target — not found. Every subcommand's `--help` embeds its own list.
 
 ### CI gate (`ci run`)
 
@@ -861,7 +916,7 @@ testsprite ci run --project "$PROJECT_ID" --filter checkout --fail-on-skipped
 testsprite ci run --project "$PROJECT_ID" --summary-file testsprite-summary.json
 ```
 
-`--project` defaults to `TESTSPRITE_PROJECT_ID`. All project tests are selected unless `--filter <substr>` narrows them (case-insensitive, non-empty substring); `--all` is optional. An explicitly empty `--filter` fails with `VALIDATION_ERROR` / exit **5** before any request, including with `--dry-run`; omit the flag to select every test. Whitespace is preserved. `--env <name>` names the environment whose sign-in the run uses; the name must be one of the project's environments (`testsprite project env list <id>`), and an unknown name is refused **before** anything dispatches or charges, even with `--allow-empty`. That check fails closed: an environment list that cannot be read is that error (a bad key exits **3**, a backend that is down **10**), never a run that goes on to dispatch unchecked; only a backend answering that the project has no environment surface (an older project, or an older backend without the route) leaves the name to the batch's own validation. `--target-url <url>` is a publicly reachable address to test, typically a pull request's preview deployment; `--skip-preflight` skips its reachability probe when the preview is still warming up. `ci run` refuses loopback targets, including a selected environment's stored loopback URL when no `--target-url` overrides it, with exit **5** and zero-valued step outputs. For a local app, use `testsprite run --project <project-id> --env <name> --wait` (see [`run`](#testsprite-run)). `--target-url-template <pattern>` is the same address written as a pattern and filled on the runner from the pull request — `{pr}`, `{pr-number}`, `{branch}`, `{branch-slug}`, `{sha}`, `{short-sha}`, the GitHub App's own placeholders, so a pattern copied from a Portal trigger renders the same URL (`https://app-git-{branch-slug}-team.vercel.app`; `{branch-slug}` is the branch lowercased with runs of anything else collapsed to `-`, as Vercel and Cloudflare Pages spell it). It replaces `--target-url` (passing both is refused), and a pattern this run cannot fill — `{pr}` outside a pull request — is refused with exit **5** naming the placeholder, never guessed. A placeholder in the host part must render to letters, digits and `-` (what `{branch-slug}`, `{pr}` and the sha placeholders always do); a raw `{branch}` whose value would change the host (`attacker.example/x`) is refused the same way, so the environment's sign-in is never sent to an address the pattern did not name. `--wait-for-status <name>` holds the run until the platform's own check on the head commit succeeds; see "When the platform posts only a commit status" below. In a pull request the run happens in a `github-pr-<N>` clone of `--env` at `--target-url`, so backend tests whose code uses `VAR_{url}` follow the preview too; outside one they use the environment's own URL — `--env`'s, or the project default's (see [`run`](#testsprite-run)).
+`--project` defaults to `TESTSPRITE_PROJECT_ID`. All project tests are selected unless `--filter <substr>` narrows them (case-insensitive, non-empty substring); `--all` is optional. An explicitly empty `--filter` fails with `VALIDATION_ERROR` / exit **5** before any request, including with `--dry-run`; omit the flag to select every test. Whitespace is preserved. `--env <name>` names the environment whose sign-in the run uses; the name must be one of the project's environments (`testsprite project env list --project <id>`), and an unknown name is refused **before** anything dispatches or charges, even with `--allow-empty`. That check fails closed: an environment list that cannot be read is that error (a bad key exits **3**, a backend that is down **10**), never a run that goes on to dispatch unchecked; only a backend answering that the project has no environment surface (an older project, or an older backend without the route) leaves the name to the batch's own validation. `--target-url <url>` is a publicly reachable address to test, typically a pull request's preview deployment; its reachability probe always runs, so use `--wait-for-status <name>` when the preview may still be starting. `ci run` refuses loopback targets, including a selected environment's stored loopback URL when no `--target-url` overrides it, with exit **5** and zero-valued step outputs. For a local app, use `testsprite run --project <project-id> --env <name> --wait` (see [`run`](#testsprite-run)). `--target-url-template <pattern>` is the same address written as a pattern and filled on the runner from the pull request — `{pr}`, `{pr-number}`, `{branch}`, `{branch-slug}`, `{sha}`, `{short-sha}`, the GitHub App's own placeholders, so a pattern copied from a Portal trigger renders the same URL (`https://app-git-{branch-slug}-team.vercel.app`; `{branch-slug}` is the branch lowercased with runs of anything else collapsed to `-`, as Vercel and Cloudflare Pages spell it). It replaces `--target-url` (passing both is refused), and a pattern this run cannot fill — `{pr}` outside a pull request — is refused with exit **5** naming the placeholder, never guessed. A placeholder in the host part must render to letters, digits and `-` (what `{branch-slug}`, `{pr}` and the sha placeholders always do); a raw `{branch}` whose value would change the host (`attacker.example/x`) is refused the same way, so the environment's sign-in is never sent to an address the pattern did not name. `--wait-for-status <name>` holds the run until the platform's own check on the head commit succeeds; see "When the platform posts only a commit status" below. In a pull request the run happens in a `github-pr-<N>` clone of `--env` at `--target-url`, so backend tests whose code uses `VAR_{url}` follow the preview too; outside one they use the environment's own URL — `--env`'s, or the project default's (see [`run`](#testsprite-run)).
 
 **One execution per project gate.** The CLI submits the selected cases in one request. The server handles dispatch and later integration work. If the launch receipt does not confirm the requested settings, use the same [error fields as `run`](#testsprite-run) to inspect the execution. If `--wait-for-status` times out before launch, `error.details.reason` is `preview-status-timeout`.
 
@@ -927,11 +982,11 @@ jobs:
 
 Failed or blocked tests exit **1**; a test that times out exits **7**. Tests skipped at dispatch, including incompatible in-flight tests, contribute to `skipped`. Later integration results belong to the execution and are included in the wait. They warn by default; `--fail-on-skipped` makes any skipped test fail the gate. Missing test ids always exit **4**. A batch where nothing dispatched exits **5**; `--allow-empty` accepts an empty selection (no tests, a filter that matched nothing, runs already in flight elsewhere) but never a batch the backend refused.
 
-CI waits on owned executions and may join only explicitly verified matching held results. Incompatible held work remains skipped because it may target another deployment. `--timeout <seconds>` defaults to 600 (1–3600); `--max-concurrency <n>` sets the server execution dispatch limit (1–100). Idempotency keys are auto-minted; pass `--idempotency-key <key>` to control them.
+CI waits on owned executions and may join only explicitly verified matching held results. Incompatible held work remains skipped because it may target another deployment. `--timeout <seconds>` defaults to 600 (1–3600); `--max-concurrency <n>` sets the server execution dispatch limit (1–100). The launch request is not replayed after a connection failure or a server error.
 
 The JSON envelope's `summary` and `--summary-file` use the same `CiSummary`: `{total, passed, failed, blocked?, cancelled?, errors?, skipped, timedOut, running?, results[]}`, one row per test with its `resultId` and `runId`. Without a report, the job summary is a `Run <run-id>` line and a results table (`Test | Status | Result`). On a backend that serves execution reports, `ci run` also fetches the **execution report** for the batch's run — the same content the GitHub App posts as its PR comment (verdict headline, AI narrative, per-test rows with error details, suggested fix prompts and screenshots, evaluation notes) — polling until it is ready for up to `--execution-report-timeout <seconds>` (default 60). When it arrives, the job summary is that report's Markdown instead of the results table, `summary.executionReport` carries the structured report, its run as `runId` (in the JSON envelope and `--summary-file`), and two step outputs name the files it was written to under `$RUNNER_TEMP`: `execution-report-file` (JSON) and `execution-report-markdown-file` (Markdown) — so a later step can `jq` the fix prompts or post the Markdown as a PR comment with its own token. When the CLI's own counts disagree with the report's (a run it could not read or that timed out, a test refused before dispatch, a retry error — things the run does not contain; a red run whose failures the report also shows agrees), the summary opens with a one-line **CI gate** warning stating the local counts and appends the rows the report cannot carry, so the summary never reads "all passed" under a red check. `--no-execution-report` keeps the job summary to the local results table and reads and writes nothing for the report. A run that timed out is not finished, so no report is read; otherwise the step can take up to `--timeout` plus `--execution-report-timeout`. Ctrl-C/SIGTERM while waiting for the report stops the wait: the finished batch's summary and outputs are still written with the local table, then the CLI exits with the signal's code (130/143). The two report files under `$RUNNER_TEMP` are written owner-only (`0600`). Screenshot URLs in the report are presigned public links. Note the audience: the job summary is readable by everyone who can read the repository (on a public repository, by anyone), whereas the App's PR comment only exists where the App is installed; the report's narrative, error details, fix prompts and screenshots are the same unredacted content in both places, so treat the summary as you would the PR comment. Without a report (an older backend, or not ready in time) the results table is written as before and nothing else changes. Under Actions, the job summary and annotations enable automatically; `--gh-output` forces them elsewhere. When `GITHUB_OUTPUT` is set, the numeric step outputs include `total`, `passed`, `failed`, `blocked`, `failedOnly`, `skipped` and `timedOut`. For compatibility, the Actions `failed` step output still includes blocked and cancelled results, read errors and failed executions without a corresponding adverse result. The `timedOut` step output includes execution-only timeouts. `failedOnly` and JSON `summary.failed` count failed test verdicts. Use the process exit code for a CI gate that also handles execution failures. Every output is written before the exit code is decided for a run that dispatched, for a skipped gate (draft pull request, no pull request) and when the command can report a partial execution; an unknown `--env` or a whole-batch API refusal exits before any output is written.
 
-JUnit is opt-in: `--report junit --report-file results.xml` (optional `--report-suite-name`). It carries the same rows as the summary — every test that did not dispatch is a skipped `<testcase>` with its reason — so a partial batch can never read as a full one. Upload reports in a subsequent `if: always()` step. `--dry-run` previews dispatch without starting runs or writing result files (a credentialed dry run may read environment metadata). PR comments are not yet part of `ci run`.
+JUnit is opt-in: `--report junit --report-file results.xml` (optional `--report-suite-name`). It carries the same rows as the summary — every test that did not dispatch is a skipped `<testcase>` with its reason — so a partial batch can never read as a full one. Upload reports in a subsequent `if: always()` step. `--dry-run` reports what the gate would start, including the pull-request environment it would use or create, and starts nothing: no run, no report or summary file, no step output (see [Previews](#previews---dry-run)). It does not wait on `--wait-for-status` or probe the target URL. PR comments are not yet part of `ci run`.
 
 ### CI integration (`ci init`)
 
@@ -943,7 +998,6 @@ testsprite ci init github
 testsprite ci init github --project "$PROJECT_ID"      # pin a specific project
 testsprite ci init github --env staging                # sign in with this environment's settings
 testsprite ci init github --timeout 1800               # how long ci run waits for a verdict
-testsprite ci init github --dry-run                    # preview the file, write nothing
 testsprite ci init github --force                      # overwrite an existing workflow
 
 # Optional: set GITHUB_REPOSITORY to owner/name and authenticate gh to set the repo secret.
@@ -1076,9 +1130,9 @@ What the generated workflow fixes in place: it installs `@testsprite/testsprite-
 
 > **Forks and shape A.** A `deployment_status` event runs the workflow file **at the deployed commit**, with the repository's secrets, and the event does not say whether that commit came from a fork. The `if:` can skip fork pull requests on `pull_request` events, not on deployments. If your hosting platform deploys pull requests from forks, turn that off on the platform (Vercel: fork protection / require authorization for fork deployments), or a fork's edit of the workflow runs with your `TESTSPRITE_API_KEY`.
 
-`--env` names the environment whose sign-in each pull-request run uses (list them with `testsprite project env list <project-id>`); an unknown name is refused. Without `--env`, the project's default environment is written into the workflow **by name**, so changing the default later never silently changes what the gate runs. Prefer an environment with test-account or no sign-in: a recorded (SSO/manual) session cannot follow a preview's address, so `ci init` warns when you pick one. `--timeout` is written into the `ci run` line only when you pass it. `--path` must be a `.yml` or `.yaml` file directly under `.github/workflows/` — GitHub never runs a workflow anywhere else, so other paths are refused. If another workflow in that directory already mentions TestSprite, `ci init` warns that each pull request may run (and be billed for) its tests twice; it does not block. An existing file with the same content is left alone; different content needs `--force`, which overwrites it and keeps the previous file as `<path>.bak` — the preview step is hand-edited, so re-apply that edit after regenerating (the output names the backup).
+`--env` names the environment whose sign-in each pull-request run uses (list them with `testsprite project env list --project <project-id>`); an unknown name is refused. Without `--env`, the project's default environment is written into the workflow **by name**, so changing the default later never silently changes what the gate runs. Prefer an environment with test-account or no sign-in: a recorded (SSO/manual) session cannot follow a preview's address, so `ci init` warns when you pick one. `--timeout` is written into the `ci run` line only when you pass it. `--path` must be a `.yml` or `.yaml` file directly under `.github/workflows/` — GitHub never runs a workflow anywhere else, so other paths are refused. If another workflow in that directory already mentions TestSprite, `ci init` warns that each pull request may run (and be billed for) its tests twice; it does not block. An existing file with the same content is left alone; different content needs `--force`, which overwrites it and keeps the previous file as `<path>.bak` — the preview step is hand-edited, so re-apply that edit after regenerating (the output names the backup).
 
-The API key comes from a `TESTSPRITE_API_KEY` repo secret; `ci init` prints the exact `gh secret set TESTSPRITE_API_KEY` command to add it, and `--set-secret` runs it for you when the [`gh` CLI](https://cli.github.com) is installed and authenticated (the key is passed on stdin, never the process list), degrading to the printed instruction otherwise — it never fails the scaffold. `--project` is optional only when the key owns exactly one project; with zero or several, pass it explicitly (a validation error names the fix). Every run accepts the global `--output json|text` and `--dry-run`; `--dry-run` makes no network call and uses placeholders for anything it would look up.
+The API key comes from a `TESTSPRITE_API_KEY` repo secret; `ci init` prints the exact `gh secret set TESTSPRITE_API_KEY` command to add it, and `--set-secret` runs it for you when the [`gh` CLI](https://cli.github.com) is installed and authenticated (the key is passed on stdin, never the process list), degrading to the printed instruction otherwise — it never fails the scaffold. `--project` is optional only when the key owns exactly one project; with zero or several, pass it explicitly (a validation error names the fix). Every run accepts the global `--output json|text`. `ci init` has no `--dry-run`: it never overwrites a different file without `--force`, and `--force` keeps the previous one as `<path>.bak`.
 
 In a GitHub pull request, pass both `--env` and `--target-url` to run in a temporary preview environment. Backend test code that reads `VAR_{url}` uses that environment’s preview URL. A hard-coded URL keeps its original destination. See [Preview targets](#testsprite-run).
 
@@ -1094,7 +1148,7 @@ A workflow triggered by deployments (`on: deployment_status`) only fires if the 
 gh api "repos/$GITHUB_REPOSITORY/deployments" --jq '.[] | "\(.environment) \(.ref[0:8]) \(.created_at)"'
 ```
 
-Judge preview and production records separately — a PR gate keys on preview deployments, so production-only means "enable preview deploys on the platform". A newest preview months old is stale. If `gh` is missing or unauthenticated, that is "could not check", not "not linked". History is evidence, not configuration: no records can mean "linked but not deployed yet", and old records can mean "unlinked since" — the proof is one real pull request. To link a Vercel project, use the Vercel dashboard (project → Settings → Git) or Vercel's own CLI, `npx vercel link --project <name> --non-interactive` then `npx vercel git connect --non-interactive` (never `--yes`; `vercel link` writes `.env.local` and may edit `.gitignore`). Linking only affects future pushes, so push a commit on a branch afterwards and check for a new preview record. The `testsprite-ci` agent skill (`testsprite agent install`) walks a coding agent through exactly this.
+Judge preview and production records separately — a PR gate keys on preview deployments, so production-only means "enable preview deploys on the platform". A newest preview months old is stale. If `gh` is missing or unauthenticated, that is "could not check", not "not linked". History is evidence, not configuration: no records can mean "linked but not deployed yet", and old records can mean "unlinked since" — the proof is one real pull request. To link a Vercel project, use the Vercel dashboard (project → Settings → Git) or Vercel's own CLI, `npx vercel link --project <name> --non-interactive` then `npx vercel git connect --non-interactive` (never `--yes`; `vercel link` writes `.env.local` and may edit `.gitignore`). Linking only affects future pushes, so push a commit on a branch afterwards and check for a new preview record. The `testsprite-ci` agent skill (`testsprite skills install`) walks a coding agent through exactly this.
 
 **Self-hosted pipeline?** You don't need any of this — report each deploy to GitHub with its commit SHA (`SHA`) and deployed URL (`PREVIEW_URL`). Authenticate the GitHub CLI with deployment write access to `GITHUB_REPOSITORY`.
 
@@ -1115,7 +1169,6 @@ Account pre-flight before a large batch: resolves the active key to its identity
 ```bash
 testsprite usage --output json
 testsprite credits
-testsprite usage --dry-run --output json
 ```
 
 #### `testsprite doctor`
@@ -1132,7 +1185,11 @@ Every check reuses the same helpers the real commands use, so the report reflect
 
 #### `testsprite auth remove`
 
-Delete the active profile's stored credentials on this machine (`--profile <name>` for another). The API key is not revoked, and `TESTSPRITE_API_KEY` still authenticates.
+Delete the active profile's stored credentials on this machine (`--profile <name>` for another). `--confirm` is required; without it the command exits 5 and removes nothing. The API key is not revoked, and `TESTSPRITE_API_KEY` still authenticates.
+
+```bash
+testsprite auth remove --confirm
+```
 
 #### `testsprite completion [bash|zsh|fish]`
 
@@ -1146,7 +1203,7 @@ Credentials live at `~/.testsprite/credentials` (INI-style, mode `0600`) — one
 
 ### Global flags
 
-These apply to every command:
+These apply to every command. `--dry-run` is not one of them: it belongs to five commands (see [Previews](#previews---dry-run)).
 
 | Flag                          | Purpose                                                                                         |
 | ----------------------------- | ----------------------------------------------------------------------------------------------- |
@@ -1155,7 +1212,6 @@ These apply to every command:
 | `--request-timeout <seconds>` | Per-request wall-clock timeout (default 120, range 1–600)                                       |
 | `--verbose`                   | Human-readable HTTP retry / backoff / polling messages to stderr                                |
 | `--debug`                     | Method / URL / request-id / latency / retry decisions to stderr (the API key is never included) |
-| `--dry-run`                   | Preview without remote writes or charges; configured `run` may read tunnel metadata             |
 
 ### Secrets in output
 
@@ -1165,11 +1221,9 @@ credentials to its destination. The CLI reports both origins as a transport
 error without retrying that request. Same-origin redirects retain normal HTTP
 method/body behavior and are limited to 20 hops.
 
-Any field named like `password`, `token`, `secret`, `apiKey` / `api_key`, `authorization`, `cookie`, or `credential(s)` — at any depth, inside arrays too — is replaced with `[REDACTED]` in an error envelope's `details` and in `--debug` request tracing, in both `--output json` and text. `--dry-run` previews never contain a secret in the first place: they show presence flags (such as `hasCredentials`) and field names, not credential values. This is a second, independent layer: the backend already redacts its own error envelopes, but the CLI redacts again on the way out. Ordinary fields that merely contain one of those words as a substring — a boolean presence flag like `hasCredentials`, a file path like `credentialsPath`, or a pagination cursor like `nextToken` — are left alone; only the credential-shaped field itself is blanked.
+Any field named like `password`, `token`, `secret`, `apiKey` / `api_key`, `authorization`, `cookie`, or `credential(s)` — at any depth, inside arrays too — is replaced with `[REDACTED]` in an error envelope's `details` and in `--debug` request tracing, in both `--output json` and text. `--dry-run` previews never contain a credential value. This is a second, independent layer: the backend already redacts its own error envelopes, but the CLI redacts again on the way out. Ordinary fields that merely contain one of those words as a substring — a boolean presence flag like `hasCredentials`, a file path like `credentialsPath`, or a pagination cursor like `nextToken` — are left alone; only the credential-shaped field itself is blanked.
 
 **Success output is never redacted by the CLI.** A command's result — plans, backend-test output and fixtures — is the caller's own data: it prints exactly as the server stored it, even when it legitimately contains a literal `Authorization: Bearer …` header or a `password` key. Redaction only ever touches error envelopes and request traces, never a success payload.
-
-`project env create/update` also reject conflicting credential flags before a `--dry-run` plan.
 
 ### Environment variables
 
@@ -1177,14 +1231,13 @@ Any field named like `password`, `token`, `secret`, `apiKey` / `api_key`, `autho
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `TESTSPRITE_API_KEY`                       | API key - overrides the credentials file                                                                                                                                      |
 | `TESTSPRITE_PROFILE`                       | Active profile (below `--profile`, above `default`)                                                                                                                           |
-| `TESTSPRITE_PROJECT_ID`                    | Default project for `test list`, `run` without named IDs or a list, and the agent commands when `--project` is omitted                                                        |
+| `TESTSPRITE_PROJECT_ID`                    | Default project for `test list`, `project env`, `run` without named IDs or a list, and the agent commands when `--project` is omitted                                         |
 | `TESTSPRITE_REQUEST_TIMEOUT_MS`            | Per-request timeout in **milliseconds** (default `120000`, range `1000`-`600000`)                                                                                             |
 | `TESTSPRITE_NO_UPDATE_NOTIFIER`            | Any non-empty value disables the once-per-24h "new version available" notice                                                                                                  |
 | `NO_COLOR`                                 | Suppress ANSI escape sequences in ticker output ([no-color.org](https://no-color.org/))                                                                                       |
 | `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY`  | Standard proxy support - API traffic is routed through the configured proxy; a bare `host:port` is read as `http://host:port`                                                 |
 | `TESTSPRITE_NO_SKILL_WARNING`              | Any value except blank, `0`, `false`, or `no` (after trimming and ignoring case) silences the "verify skill not installed" reminder (CI / manual use)                         |
 | `TESTSPRITE_NO_TELEMETRY` / `DO_NOT_TRACK` | Any truthy value (not `0`/`false`/empty) disables usage telemetry (see Telemetry below)                                                                                       |
-| `TESTSPRITE_PORTAL_URL`                    | Override the Portal origin used for `dashboardUrl` links (non-prod environments)                                                                                              |
 | `TESTSPRITE_CLIENT`                        | Identifies a wrapper driving the CLI (`<name>/<version>`, e.g. `github-action/v1`); appended to the User-Agent and reported as telemetry `client`. Invalid values are ignored |
 
 ### Telemetry
@@ -1231,7 +1284,7 @@ It **never** sends: your API key, target URLs, free-form flag or argument values
 run ids (other than the `ci run` run id above — the server's own UUID, which names nothing about you or your code), repository names, or error **messages**. The event is a fixed
 allowlist; timeout seconds and the local concurrency limit are bounded numeric controls. It is bounded to ~1s and fully best-effort — it never delays beyond that,
 never changes a command's behavior or exit code, and is skipped entirely when no
-API key is configured, under `--dry-run`, or when the command is interrupted (Ctrl-C / SIGTERM / SIGHUP).
+API key is configured, for a `--dry-run` preview, or when the command is interrupted (Ctrl-C / SIGTERM / SIGHUP).
 
 Opt out with `TESTSPRITE_NO_TELEMETRY=1` or the cross-tool
 `DO_NOT_TRACK=1` (any truthy value; `0`/`false`/empty do not opt out).
@@ -1243,7 +1296,7 @@ a newer release exists. To learn this, the CLI contacts the public npm registry
 (`registry.npmjs.org`) at most once per 24 hours; the request carries the
 package name only - never your API key, project data, or command line. The
 check is skipped in CI, when stderr is not a TTY, under `--output json` /
-`--dry-run`, and entirely when `TESTSPRITE_NO_UPDATE_NOTIFIER` is set. Any
+a `--dry-run` preview, and entirely when `TESTSPRITE_NO_UPDATE_NOTIFIER` is set. Any
 failure is silent: the notice can never break or delay a command. Target reachability probes and local tunnels also connect to their respective endpoints.
 
 Separately, the backend advertises its **minimum supported CLI version** on
@@ -1305,7 +1358,7 @@ Run TestSprite as a required check in any CI system: install the CLI, authentica
 
 ### GitHub Actions (fastest)
 
-Set `ENV_NAME` to a saved environment from `testsprite project env list "$PROJECT_ID"` and scaffold a PR gate for that project:
+Set `ENV_NAME` to a saved environment from `testsprite project env list --project "$PROJECT_ID"` and scaffold a PR gate for that project:
 
 ```bash
 testsprite ci init github --project "$PROJECT_ID" --env "$ENV_NAME"
@@ -1389,7 +1442,7 @@ information in `error.details.candidates`.
 
 During an **ordinary or adopted-tunnel** `--wait`, SIGINT (Ctrl-C), SIGTERM, or SIGHUP gracefully detaches: the in-flight request aborts, stdout receives a partial run result, and stderr names the signal and offers `run wait <run-id>` / `run cancel <run-id>`. The run keeps executing and remains billable; an adopted tunnel stays with its owner. This is distinct from observing that owner disappear, which cancels the borrower's own run by default. Exit codes are `128 + signal` (130 / 143 / 129).
 
-For an **owned tunnel run**, the first signal instead cancels the non-terminal run by default and closes the tunnel. The CLI reports the cancellation outcome. For a frontend test cancelled before a terminal verdict the server attempts a refund; read the reported `refund`. `--no-cancel-on-interrupt` opts out of cancellation and detaches, but the owned tunnel still closes; the same flag also skips an adopted run's owner-gone cancellation. Use a new `run <test-id> --env <name>` to verify again; `run wait` cannot reopen it. See [local ownership and timeout rules](#local-frontend-testing-and-tunnels).
+For an **owned tunnel run**, the first signal instead cancels the non-terminal run and closes the tunnel. The CLI reports the cancellation outcome. For a frontend test cancelled before a terminal verdict the server attempts a refund; read the reported `refund`. Use a new `run <test-id> --env <name>` to verify again; `run wait` cannot reopen it. See [local ownership and timeout rules](#local-frontend-testing-and-tunnels).
 
 A second signal exits immediately unless a tunnel credential delete or run cancel is in flight; then the CLI waits up to 2 seconds for critical cleanup. A third signal always exits immediately. Outside a `--wait`, signals keep their immediate-exit behavior, except Ctrl-C on `tunnel start`, which is its normal exit 0. Closing the stdout pipe early suppresses the broken-pipe message. Outside an active wait the CLI retains the command’s own exit code.
 

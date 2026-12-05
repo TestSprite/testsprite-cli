@@ -256,7 +256,7 @@ describe('profile resolution at the command layer', () => {
     // it, this deletes `alt` — the destructive mirror of the read path, and the
     // change most likely to surprise someone who exported the variable months
     // ago and concluded it did nothing.
-    await program.parseAsync(['auth', 'remove'], { from: 'user' });
+    await program.parseAsync(['auth', 'remove', '--confirm'], { from: 'user' });
 
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- test fixture: `credentialsPath` is the file makeCreds() just created under its own mkdtempSync() directory.
     const after = readFileSync(credentialsPath, 'utf8');

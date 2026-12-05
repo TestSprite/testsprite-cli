@@ -3,7 +3,6 @@ import { formatWorkspaceStatus, type WorkspaceStatus } from '../lib/workspace-st
 import {
   assertValidApiKey,
   assertValidEndpointUrl,
-  emitDryRunBanner,
   makeHttpClient,
   parseRequestTimeoutFlag,
   resolveRequestTimeoutMs,
@@ -168,7 +167,7 @@ export function missingApiKeyError(
 
 export interface ConfigureResult {
   persisted: boolean;
-  source: 'env' | 'prompt' | 'profile' | 'dry-run';
+  source: 'env' | 'prompt' | 'profile';
 }
 
 export async function runConfigure(
@@ -189,21 +188,6 @@ export async function runConfigure(
   // shell profile) is non-nullish and would short-circuit the `??` chains below to
   // an empty endpoint instead of falling through to the profile / prod default.
   const envApiUrl = normalizeEnvVar(env.TESTSPRITE_API_URL);
-
-  // Dry-run: do not prompt, do not read env, do not write credentials.
-  // Print the canned success shape so an agent sees exactly the JSON it
-  // would get on a real configure (modulo the endpoint string).
-  if (opts.dryRun) {
-    const apiUrl = opts.endpointUrl ?? envApiUrl ?? DEFAULT_API_URL;
-    assertValidEndpointUrl(apiUrl);
-    emitDryRunBanner(stderr);
-    stderr(`[dry-run] would write credentials for profile="${opts.profile}" to ${credentialsPath}`);
-    out.print({ profile: opts.profile, apiUrl, status: 'configured' }, data => {
-      const d = data as { profile: string; apiUrl: string };
-      return `Profile "${d.profile}" configured (dry-run). Endpoint: ${d.apiUrl}`;
-    });
-    return { persisted: false, source: 'dry-run' };
-  }
 
   let apiKey: string | undefined;
 
@@ -353,24 +337,15 @@ export async function runWhoami(opts: CommonOptions, deps: AuthDeps = {}): Promi
   const out = makeOutput(opts.output, deps);
   const env = deps.env ?? process.env;
 
-  // Resolve the endpoint URL so it can be surfaced in text output.
-  // Dry-run uses the flag/env/default chain without touching credentials.
-  // Real path uses the same loadConfig the HttpClient factory uses so the
-  // displayed URL always matches where requests actually go (dogfood L1788).
-  let resolvedEndpoint: string;
-  if (opts.dryRun) {
-    resolvedEndpoint =
-      opts.endpointUrl ?? normalizeEnvVar(env.TESTSPRITE_API_URL) ?? 'https://api.testsprite.com';
-  } else {
-    const credentialsPath = deps.credentialsPath ?? defaultCredentialsPath();
-    const config = loadConfig({
-      profile: opts.profile,
-      endpointUrl: opts.endpointUrl,
-      env,
-      credentialsPath,
-    });
-    resolvedEndpoint = config.apiUrl;
-  }
+  // Resolve the endpoint URL so it can be surfaced in text output, through
+  // the same loadConfig the HttpClient factory uses so the displayed URL
+  // always matches where requests actually go (dogfood L1788).
+  const resolvedEndpoint = loadConfig({
+    profile: opts.profile,
+    endpointUrl: opts.endpointUrl,
+    env,
+    credentialsPath: deps.credentialsPath ?? defaultCredentialsPath(),
+  }).apiUrl;
 
   // Dry-run + real path both go through the shared factory.
   const client = makeHttpClient(opts, {
@@ -435,22 +410,22 @@ export async function runWhoami(opts: CommonOptions, deps: AuthDeps = {}): Promi
   return me;
 }
 
-export async function runLogout(opts: CommonOptions, deps: AuthDeps = {}): Promise<void> {
+export async function runLogout(
+  opts: CommonOptions & { confirm: boolean },
+  deps: AuthDeps = {},
+): Promise<void> {
+  if (!opts.confirm) {
+    throw new ApiError({
+      code: 'VALIDATION_ERROR',
+      message: 'Refusing to remove the stored API key without --confirm.',
+      nextAction:
+        'Flag `--confirm` is required: removing the key cannot be undone from this machine. Re-run with --confirm.',
+      requestId: 'local',
+      details: { field: 'confirm', reason: 'required for destructive operation' },
+    });
+  }
   const credentialsPath = deps.credentialsPath ?? defaultCredentialsPath();
   const out = makeOutput(opts.output, deps);
-  const stderr = terminalSafeWriter(deps.stderr);
-
-  if (opts.dryRun) {
-    emitDryRunBanner(stderr);
-    stderr(
-      `[dry-run] would remove credentials for profile="${opts.profile}" from ${credentialsPath}`,
-    );
-    out.print({ profile: opts.profile, status: 'logged_out' }, data => {
-      const d = data as { profile: string; status: string };
-      return `Removed credentials for profile "${d.profile}" (dry-run).`;
-    });
-    return;
-  }
 
   const removed = deleteProfile(opts.profile, { path: credentialsPath });
   out.print({ profile: opts.profile, status: removed ? 'logged_out' : 'no_credentials' }, data => {
@@ -481,13 +456,17 @@ export function createAuthCommand(deps: AuthDeps = {}): Command {
 
   auth
     .command('remove')
-    .summary('Remove the stored API key for the active profile')
+    .summary('Remove the stored API key for the active profile (requires --confirm)')
     .description(
-      'Remove the stored API key for the active profile, on this machine only. The key is not revoked (do that in the dashboard); TESTSPRITE_API_KEY is unaffected',
+      'Remove the stored API key for the active profile, on this machine only. Requires --confirm. The key is not revoked (do that in the dashboard); TESTSPRITE_API_KEY is unaffected',
     )
+    .option('--confirm', 'required: explicit confirmation for the destructive operation', false)
     .addHelpText('after', GLOBAL_OPTS_HINT)
-    .action(async (_cmdOpts, command: Command) => {
-      await runLogout(resolveCommonOptions(command, deps.env), deps);
+    .action(async (cmdOpts: { confirm?: boolean }, command: Command) => {
+      await runLogout(
+        { ...resolveCommonOptions(command, deps.env), confirm: cmdOpts.confirm === true },
+        deps,
+      );
     });
 
   return auth;
@@ -503,7 +482,6 @@ function resolveCommonOptions(command: Command, env?: NodeJS.ProcessEnv): Common
     endpointUrl: globals.endpointUrl,
     debug: globals.debug ?? false,
     verbose: globals.verbose ?? false,
-    dryRun: globals.dryRun ?? false,
     requestTimeoutMs: parseRequestTimeoutFlag(globals.requestTimeout),
   };
 }

@@ -1,5 +1,5 @@
 /**
- * Full local e2e suite for `testsprite agent install`.
+ * Full local e2e suite for `testsprite skills install`.
  *
  * Runs the real built binary (`dist/index.js`) via `spawnSync` against a
  * freshly `mkdtemp`-ed project directory. No network, no credentials — fully
@@ -9,9 +9,9 @@
  * Do NOT run via `npm test` — the main vitest.config.ts excludes `test/e2e/**`.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -45,15 +45,6 @@ beforeAll(() => {
 // ---------------------------------------------------------------------------
 // Per-test tmp dir (cleaned after each test)
 // ---------------------------------------------------------------------------
-
-/**
- * `pathFor` returns POSIX-separated paths, but the CLI prints native ones, so a
- * substring match against its output fails on Windows. Use this whenever a
- * `pathFor` result is compared against CLI output; it is a no-op on POSIX.
- */
-function nativePath(p: string): string {
-  return p.split('/').join(sep);
-}
 
 let currentTmpDir: string | null = null;
 
@@ -103,7 +94,7 @@ describe('fresh install (per target)', () => {
     it(`installs ${target} → exit 0, all skill files land, action: written/section-installed`, () => {
       const tmpDir = freshTmpDir();
       const result = runCli([
-        'agent',
+        'skills',
         'install',
         `--target=${target}`,
         '--dir',
@@ -160,7 +151,7 @@ describe('content integrity', () => {
   for (const target of ownFileTargets) {
     it(`${target} testsprite-verify file has correct structure and load-bearing strings`, () => {
       const tmpDir = freshTmpDir();
-      runCli(['agent', 'install', `--target=${target}`, '--dir', tmpDir, '--output', 'json']);
+      runCli(['skills', 'install', `--target=${target}`, '--dir', tmpDir, '--output', 'json']);
 
       const filePath = join(tmpDir, pathFor(target, 'testsprite-verify'));
       const content = readFileSync(filePath, 'utf8');
@@ -208,7 +199,7 @@ describe('content integrity', () => {
 
     it(`${target} testsprite-onboard file lands and has correct structure`, () => {
       const tmpDir = freshTmpDir();
-      runCli(['agent', 'install', `--target=${target}`, '--dir', tmpDir, '--output', 'json']);
+      runCli(['skills', 'install', `--target=${target}`, '--dir', tmpDir, '--output', 'json']);
 
       const filePath = join(tmpDir, pathFor(target, 'testsprite-onboard'));
       expect(existsSync(filePath), `onboard file must exist at ${filePath}`).toBe(true);
@@ -238,7 +229,7 @@ describe('content integrity', () => {
 
     it(`${target} testsprite-ci file lands and has correct structure`, () => {
       const tmpDir = freshTmpDir();
-      runCli(['agent', 'install', `--target=${target}`, '--dir', tmpDir, '--output', 'json']);
+      runCli(['skills', 'install', `--target=${target}`, '--dir', tmpDir, '--output', 'json']);
 
       const filePath = join(tmpDir, pathFor(target, 'testsprite-ci'));
       expect(existsSync(filePath), `ci file must exist at ${filePath}`).toBe(true);
@@ -272,7 +263,7 @@ describe('content integrity', () => {
   // codex: ONE managed section containing BOTH verify body and onboard one-liner
   it('codex AGENTS.md contains ONE managed section with both verify and onboard content', () => {
     const tmpDir = freshTmpDir();
-    runCli(['agent', 'install', '--target=codex', '--dir', tmpDir, '--output', 'json']);
+    runCli(['skills', 'install', '--target=codex', '--dir', tmpDir, '--output', 'json']);
 
     const filePath = join(tmpDir, TARGETS.codex.path);
     const content = readFileSync(filePath, 'utf8');
@@ -319,7 +310,7 @@ describe('idempotent re-run', () => {
 
     // First install
     const first = runCli([
-      'agent',
+      'skills',
       'install',
       '--target=claude',
       '--dir',
@@ -340,7 +331,7 @@ describe('idempotent re-run', () => {
 
     // Second install
     const second = runCli([
-      'agent',
+      'skills',
       'install',
       '--target=claude',
       '--dir',
@@ -369,7 +360,7 @@ describe('conflict handling', () => {
 
     // First install
     const first = runCli([
-      'agent',
+      'skills',
       'install',
       '--target=claude',
       '--dir',
@@ -387,7 +378,7 @@ describe('conflict handling', () => {
 
     // Re-run without --force
     const second = runCli([
-      'agent',
+      'skills',
       'install',
       '--target=claude',
       '--dir',
@@ -420,7 +411,7 @@ describe('force overwrite with backup', () => {
     const tmpDir = freshTmpDir();
 
     // First install
-    runCli(['agent', 'install', '--target=claude', '--dir', tmpDir, '--output', 'json']);
+    runCli(['skills', 'install', '--target=claude', '--dir', tmpDir, '--output', 'json']);
 
     // Hand-edit the verify file
     const verifyFilePath = join(tmpDir, pathFor('claude', 'testsprite-verify'));
@@ -429,7 +420,7 @@ describe('force overwrite with backup', () => {
 
     // Re-run with --force
     const forced = runCli([
-      'agent',
+      'skills',
       'install',
       '--target=claude',
       '--dir',
@@ -457,35 +448,29 @@ describe('force overwrite with backup', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 6. Dry-run — no file created
+// 6. --dry-run is not an option of `skills install`
 // ---------------------------------------------------------------------------
 
-describe('dry-run', () => {
-  it('--dry-run exits 0, prints both skill paths to stderr, creates no files', () => {
+describe('--dry-run', () => {
+  it('is an unknown option: exits 5, points at the commands that preview, creates no files', () => {
     const tmpDir = freshTmpDir();
 
     const result = runCli([
-      '--dry-run',
-      'agent',
+      'skills',
       'install',
-      '--target=claude',
+      '--target',
+      'claude',
+      '--dry-run',
       '--dir',
       tmpDir,
-      '--output',
-      'json',
     ]);
-    expect(result.status).toBe(0);
+    expect(result.status, result.stderr).toBe(5);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toContain("unknown option '--dry-run'");
+    expect(result.stderr).toContain('`skills install --dry-run` was removed in 0.19.0');
+    expect(result.stderr).not.toContain('testsprite skills install');
 
-    // Stderr shows both skill paths and "would write" banner
-    expect(result.stderr).toContain('would write');
-    expect(result.stderr).toContain(nativePath(pathFor('claude', 'testsprite-verify')));
-    expect(result.stderr).toContain(nativePath(pathFor('claude', 'testsprite-onboard')));
-
-    // No files created on disk for either skill
-    for (const skill of DEFAULT_SKILLS) {
-      const filePath = join(tmpDir, pathFor('claude', skill));
-      expect(existsSync(filePath), `file must NOT be created in dry-run: ${skill}`).toBe(false);
-    }
+    expect(readdirSync(tmpDir)).toEqual([]);
   });
 });
 
@@ -498,7 +483,7 @@ describe('multi-target install', () => {
     const tmpDir = freshTmpDir();
 
     const result = runCli([
-      'agent',
+      'skills',
       'install',
       '--target=claude,cursor,cline,antigravity,kiro,codex',
       '--dir',
@@ -547,7 +532,7 @@ describe('unknown target', () => {
     const tmpDir = freshTmpDir();
 
     const result = runCli([
-      'agent',
+      'skills',
       'install',
       '--target=bogus',
       '--dir',
@@ -578,7 +563,7 @@ describe('managed-section (codex target)', () => {
   it('create: AGENTS.md absent → creates file with sentinels, action: section-installed', () => {
     const tmpDir = freshTmpDir();
     const result = runCli([
-      'agent',
+      'skills',
       'install',
       '--target=codex',
       '--dir',
@@ -606,7 +591,7 @@ describe('managed-section (codex target)', () => {
     writeFileSync(agentsPath, existingContent, 'utf8');
 
     const result = runCli([
-      'agent',
+      'skills',
       'install',
       '--target=codex',
       '--dir',
@@ -640,7 +625,7 @@ describe('managed-section (codex target)', () => {
     writeFileSync(agentsPath, `${before}${oldSection}${after}`, 'utf8');
 
     const result = runCli([
-      'agent',
+      'skills',
       'install',
       '--target=codex',
       '--dir',
@@ -671,7 +656,7 @@ describe('managed-section (codex target)', () => {
 
     // First install
     const first = runCli([
-      'agent',
+      'skills',
       'install',
       '--target=codex',
       '--dir',
@@ -686,7 +671,7 @@ describe('managed-section (codex target)', () => {
 
     // Second install (same content)
     const second = runCli([
-      'agent',
+      'skills',
       'install',
       '--target=codex',
       '--dir',
@@ -711,7 +696,7 @@ describe('managed-section (codex target)', () => {
     writeFileSync(agentsPath, `${MANAGED_SECTION_BEGIN}\nOrphaned section\n`, 'utf8');
 
     const result = runCli([
-      'agent',
+      'skills',
       'install',
       '--target=codex',
       '--dir',
@@ -721,34 +706,6 @@ describe('managed-section (codex target)', () => {
     ]);
     expect(result.status).toBe(5);
     expect(result.stderr).toMatch(/malformed|corrupt|sentinel/i);
-  });
-
-  it('--dry-run: no writes, stderr mentions managed section, action: dry-run', () => {
-    const tmpDir = freshTmpDir();
-
-    const result = runCli([
-      '--dry-run',
-      'agent',
-      'install',
-      '--target=codex',
-      '--dir',
-      tmpDir,
-      '--output',
-      'json',
-    ]);
-    expect(result.status).toBe(0);
-
-    // JSON action is dry-run
-    const parsed = JSON.parse(result.stdout) as Array<{ target: string; action: string }>;
-    const entry = parsed.find(r => r.target === 'codex');
-    expect(entry!.action).toBe('dry-run');
-
-    // stderr should mention managed section and the path
-    expect(result.stderr).toContain('AGENTS.md');
-
-    // No file created
-    const agentsPath = join(tmpDir, 'AGENTS.md');
-    expect(existsSync(agentsPath), 'AGENTS.md must NOT be created in dry-run').toBe(false);
   });
 });
 
@@ -761,7 +718,7 @@ describe('--skill flag', () => {
     const tmpDir = freshTmpDir();
 
     const result = runCli([
-      'agent',
+      'skills',
       'install',
       '--target=claude',
       '--skill',
@@ -792,7 +749,7 @@ describe('--skill flag', () => {
     const tmpDir = freshTmpDir();
 
     const result = runCli([
-      'agent',
+      'skills',
       'install',
       '--target=claude',
       '--skill',
@@ -818,12 +775,36 @@ describe('--skill flag', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 11. agent list — includes SKILL column with both skill names
+// 11. skills list — includes SKILL column with both skill names
 // ---------------------------------------------------------------------------
 
-describe('agent list', () => {
-  it('output includes AGENT, SKILL column header and both default skill names', () => {
+describe('skills list', () => {
+  it('the old group name `agent` still runs, with one rename note on stderr', () => {
     const result = runCli(['agent', 'list']);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('claude');
+    expect(result.stderr).toContain(
+      '[warn] `testsprite agent` is now `testsprite skills`; run `testsprite skills list` instead.',
+    );
+    expect(runCli(['--help']).stdout).not.toMatch(/^ {2}agent\b/m);
+  });
+
+  it('the old group name under --output json: a failure leaves stderr one JSON document', () => {
+    const result = runCli([
+      'agent',
+      'install',
+      'banana',
+      '--dir',
+      freshTmpDir(),
+      '--output',
+      'json',
+    ]);
+    expect(result.status).toBe(5);
+    expect(() => JSON.parse(result.stderr)).not.toThrow();
+  });
+
+  it('output includes AGENT, SKILL column header and both default skill names', () => {
+    const result = runCli(['skills', 'list']);
     expect(result.status).toBe(0);
 
     // Header must include AGENT and SKILL columns; STATUS/MODE were dropped from
@@ -835,17 +816,17 @@ describe('agent list', () => {
 
     // Both default skills must appear in the output
     for (const skill of DEFAULT_SKILLS) {
-      expect(result.stdout, `${skill} should appear in agent list`).toContain(skill);
+      expect(result.stdout, `${skill} should appear in skills list`).toContain(skill);
     }
 
     // All targets must appear
     for (const target of Object.keys(TARGETS)) {
-      expect(result.stdout, `${target} should appear in agent list`).toContain(target);
+      expect(result.stdout, `${target} should appear in skills list`).toContain(target);
     }
   });
 
   it('--output json returns an array with one entry per (target × skill)', () => {
-    const result = runCli(['agent', 'list', '--output', 'json']);
+    const result = runCli(['skills', 'list', '--output', 'json']);
     expect(result.status).toBe(0);
 
     const parsed = JSON.parse(result.stdout) as Array<{
@@ -881,20 +862,20 @@ describe('agent list', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 11b. agent status — a fresh install of every target must read clean
+// 11b. skills status — a fresh install of every target must read clean
 // ---------------------------------------------------------------------------
 
-describe('agent status after a full install', () => {
+describe('skills status after a full install', () => {
   // The install→status round trip had no e2e coverage at all, which is how a
   // permanent false `stale` on the compact-body targets shipped.
   it('every target × skill reads ok and the command exits 0', () => {
     const tmpDir = freshTmpDir();
     const allTargets = Object.keys(TARGETS) as AgentTarget[];
 
-    const install = runCli(['agent', 'install', ...allTargets, '--dir', tmpDir]);
+    const install = runCli(['skills', 'install', ...allTargets, '--dir', tmpDir]);
     expect(install.status, `install failed: ${install.stderr}`).toBe(0);
 
-    const status = runCli(['agent', 'status', '--dir', tmpDir, '--output', 'json']);
+    const status = runCli(['skills', 'status', '--dir', tmpDir, '--output', 'json']);
     const rows = JSON.parse(status.stdout) as Array<{
       target: string;
       skill: string;
@@ -909,7 +890,7 @@ describe('agent status after a full install', () => {
     expect(status.status, `status stderr: ${status.stderr}`).toBe(0);
   });
 
-  // `agent status`'s own error message sends the user to `agent install`, with
+  // `skills status`'s own error message sends the user to `skills install`, with
   // `--force` for own-file targets. That advice used to be a dead end —
   // install saw the file as already current and skipped it, status still said
   // stale — so the loop is worth pinning, not just the plain round trip.
@@ -917,11 +898,11 @@ describe('agent status after a full install', () => {
     const tmpDir = freshTmpDir();
     const allTargets = Object.keys(TARGETS) as AgentTarget[];
 
-    expect(runCli(['agent', 'install', ...allTargets, '--dir', tmpDir]).status).toBe(0);
-    const forced = runCli(['agent', 'install', ...allTargets, '--dir', tmpDir, '--force']);
+    expect(runCli(['skills', 'install', ...allTargets, '--dir', tmpDir]).status).toBe(0);
+    const forced = runCli(['skills', 'install', ...allTargets, '--dir', tmpDir, '--force']);
     expect(forced.status, `forced install failed: ${forced.stderr}`).toBe(0);
 
-    const status = runCli(['agent', 'status', '--dir', tmpDir, '--output', 'json']);
+    const status = runCli(['skills', 'status', '--dir', tmpDir, '--output', 'json']);
     const rows = JSON.parse(status.stdout) as Array<{
       target: string;
       skill: string;
@@ -964,7 +945,7 @@ describe('matrix coverage guard', () => {
 // ---------------------------------------------------------------------------
 // 13. Positional target argument
 //
-// Repro: `agent install <target>` (the exact one-liner form documented in
+// Repro: `skills install <target>` (the exact one-liner form documented in
 // DOCUMENTATION.md / README for all 8 targets) previously installed the
 // claude skill regardless of the target named, because `install` declared
 // only `--target <t>` with no positional `.argument()` — Commander silently
@@ -973,19 +954,19 @@ describe('matrix coverage guard', () => {
 // pin the documented one-liner behavior for good.
 // ---------------------------------------------------------------------------
 describe('positional target argument', () => {
-  it('installs the named target, not the claude default (repro: agent install cursor)', () => {
+  it('installs the named target, not the claude default (repro: skills install cursor)', () => {
     const tmpDir = freshTmpDir();
-    const result = runCli(['agent', 'install', 'cursor', '--dir', tmpDir, '--output', 'json']);
+    const result = runCli(['skills', 'install', 'cursor', '--dir', tmpDir, '--output', 'json']);
     expect(result.status).toBe(0);
 
     expect(existsSync(join(tmpDir, pathFor('cursor', 'testsprite-verify')))).toBe(true);
     expect(existsSync(join(tmpDir, pathFor('claude', 'testsprite-verify')))).toBe(false);
   });
 
-  it('accepts every documented one-liner form (agent install <target>) for all 8 targets', () => {
+  it('accepts every documented one-liner form (skills install <target>) for all 8 targets', () => {
     for (const target of Object.keys(TARGETS) as AgentTarget[]) {
       const tmpDir = freshTmpDir();
-      const result = runCli(['agent', 'install', target, '--dir', tmpDir, '--output', 'json']);
+      const result = runCli(['skills', 'install', target, '--dir', tmpDir, '--output', 'json']);
       expect(result.status, `exit code for positional '${target}'`).toBe(0);
       expect(
         existsSync(join(tmpDir, pathFor(target, 'testsprite-verify'))),
@@ -997,7 +978,7 @@ describe('positional target argument', () => {
   it('accepts multiple positional targets in one invocation', () => {
     const tmpDir = freshTmpDir();
     const result = runCli([
-      'agent',
+      'skills',
       'install',
       'cline',
       'kiro',
@@ -1014,7 +995,7 @@ describe('positional target argument', () => {
   it('merges a positional target with --target', () => {
     const tmpDir = freshTmpDir();
     const result = runCli([
-      'agent',
+      'skills',
       'install',
       'antigravity',
       '--target=windsurf',
@@ -1030,7 +1011,7 @@ describe('positional target argument', () => {
 
   it('rejects an unknown positional target with exit 5 instead of silently defaulting', () => {
     const tmpDir = freshTmpDir();
-    const result = runCli(['agent', 'install', 'banana', '--dir', tmpDir]);
+    const result = runCli(['skills', 'install', 'banana', '--dir', tmpDir]);
     expect(result.status).toBe(5);
     expect(result.stderr).toContain('unknown target "banana"');
     expect(existsSync(join(tmpDir, pathFor('claude', 'testsprite-verify')))).toBe(false);

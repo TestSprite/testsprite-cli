@@ -1,41 +1,28 @@
 /**
- * Canned sample responses for `--dry-run`. One entry per M2 endpoint;
- * shapes match the backend facade contract and the MSW happy-path fixtures
- * in `test/mock-backend/fixtures.ts` so an agent that learned the surface
- * via dry-run sees the same wire shape it would in a real call.
- *
- * Why duplicate the test fixtures here instead of importing them:
- *  - Test files (`test/**`) are excluded from the published artifact via
- *    `package.json#files` (`["dist"]`). Anything under `src/lib/**` ships;
- *    anything under `test/**` does not. Dry-run must work for installed
- *    users, so its data has to live in `src/`.
- *  - `samples.test.ts` cross-checks this file against
- *    `test/mock-backend/fixtures.ts` shape-for-shape so drift between the
- *    two surfaces fails the build.
- *
- * If the CLI OpenAPI spec changes, both this file AND
- * `test/mock-backend/fixtures.ts` must be updated in the same PR.
+ * Sample API responses, one per endpoint, in the wire shapes the CLI reads.
+ * A test fixture: specs answer a fake backend from this catalog, so a command
+ * can run end to end without a server. First match wins, so a more specific
+ * pattern precedes a generic one.
  */
 import type {
   CliProject,
   CliCreateProjectResponse,
   CliUpdateProjectResponse,
   CliDeleteProjectResponse,
-} from '../../commands/project.js';
-import type { CliTest } from '../../commands/test.js';
-import type { MeResponse } from '../../commands/auth.js';
-import type { CliSchedule } from '../../commands/schedule.js';
-import { buildJUnitReport } from '../junit-report.js';
-import type { Page } from '../pagination.js';
+} from '../../src/commands/project.js';
+import type { CliTest } from '../../src/commands/test.js';
+import type { MeResponse } from '../../src/commands/auth.js';
+import type { CliSchedule } from '../../src/commands/schedule.js';
+import type { Page } from '../../src/lib/pagination.js';
 import type {
   TriggerRunResponse,
   RunResponse,
   BatchRunFreshResponse,
   CancelRunResponse,
   ExecutionReportResponse,
-} from '../runs.types.js';
-import type { TunnelListResponse, TunnelStatusResponse } from '../tunnel.types.js';
-import type { ResultDetail, ResultList, ResultStep } from '../result/types.js';
+} from '../../src/lib/runs.types.js';
+import type { TunnelListResponse, TunnelStatusResponse } from '../../src/lib/tunnel.types.js';
+import type { ResultDetail, ResultList, ResultStep } from '../../src/lib/result/types.js';
 
 const SAMPLE_USER_ID = '11111111-1111-4111-8111-111111111111';
 const SAMPLE_KEY_ID = 'key_dryrun_2026';
@@ -72,42 +59,6 @@ const SAMPLE_BATCH_FRESH_RESULT_ID_2 = 'res_dryrun0006';
 const SAMPLE_TEST_ID_FRESH_1 = 'test_fresh_wave_01';
 const SAMPLE_TEST_ID_FRESH_2 = 'test_fresh_wave_02';
 const SAMPLE_TARGET_URL = 'https://staging.example.com/checkout';
-const SAMPLE_REQUEST_ID = 'req_dry-run';
-
-export const SAMPLE_DRY_RUN_REQUEST_ID = SAMPLE_REQUEST_ID;
-
-/**
- * Canned JUnit XML for batch `--wait --report junit --dry-run`. Mirrors the
- * fresh batch-run sample ids so agents can learn the sidecar shape offline.
- */
-export function sampleJUnitReportXml(
-  projectId: string = SAMPLE_PROJECT_ID,
-  reportSuiteName?: string,
-): string {
-  return buildJUnitReport({
-    suiteName: reportSuiteName ?? `testsprite:${projectId}`,
-    classname: projectId,
-    results: [
-      {
-        testId: SAMPLE_TEST_ID_FRESH_1,
-        resultId: SAMPLE_BATCH_FRESH_RESULT_ID_1,
-        runId: SAMPLE_RUN_ID,
-        status: 'passed',
-      },
-      {
-        testId: SAMPLE_TEST_ID_FRESH_2,
-        resultId: SAMPLE_BATCH_FRESH_RESULT_ID_2,
-        runId: SAMPLE_RUN_ID,
-        status: 'failed',
-        error: {
-          code: 'ASSERTION',
-          message: 'Expected checkout heading to be visible',
-          exitCode: 1,
-        },
-      },
-    ],
-  });
-}
 
 const me: MeResponse = {
   userId: SAMPLE_USER_ID,
@@ -463,18 +414,18 @@ const failedRunSample: RunResponse = {
 };
 
 /**
- * Dry-run sample lookup keyed by OpenAPI operationId. Order matters in
+ * Sample lookup keyed by OpenAPI operationId. Order matters in
  * {@link findSample}: more specific patterns must precede their generic
  * siblings (e.g. `/projects/{id}/env` before `/projects/{id}`).
  */
 /**
- * HTTP methods accepted by the dry-run registry.
+ * HTTP methods the catalog answers.
  */
-export type DryRunMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+export type SampleMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
-export interface DryRunSampleEntry {
+export interface SampleEntry {
   operationId: string;
-  method: DryRunMethod;
+  method: SampleMethod;
   /** Path under the `/api/cli/v1` prefix. Templated with `{name}` markers. */
   pathTemplate: string;
   /** Compiled regex matching the path (no leading prefix). */
@@ -517,12 +468,12 @@ function buildPathPattern(pathTemplate: string): RegExp {
   return new RegExp(`^${regexSrc}$`);
 }
 
-const ENTRIES: DryRunSampleEntry[] = [
+const ENTRIES: SampleEntry[] = [
   entry('whoami', 'GET', '/me', me),
   entry('listProjects', 'GET', '/projects', pageOf(projects)),
   entry('startConversation', 'POST', '/projects/{projectId}/conversations', {
     id: SAMPLE_CONVERSATION_ID,
-    url: SAMPLE_CONVERSATION_URL,
+    portalUrl: SAMPLE_CONVERSATION_URL,
     model: 'claude-opus-5-5',
   }),
   entry('listConversations', 'GET', '/projects/{projectId}/conversations', {
@@ -532,7 +483,7 @@ const ENTRIES: DryRunSampleEntry[] = [
         title: 'Cover the new coupon rules',
         state: 'proposed',
         lastMessageAt: '2026-01-01T00:12:00.000Z',
-        url: SAMPLE_CONVERSATION_URL,
+        portalUrl: SAMPLE_CONVERSATION_URL,
       },
     ],
   }),
@@ -540,7 +491,7 @@ const ENTRIES: DryRunSampleEntry[] = [
     id: SAMPLE_CONVERSATION_ID,
     projectId: SAMPLE_PROJECT_ID,
     title: 'Cover the new coupon rules',
-    url: SAMPLE_CONVERSATION_URL,
+    portalUrl: SAMPLE_CONVERSATION_URL,
     state: 'proposed',
     model: 'claude-opus-5-5',
     lastSeq: 42,
@@ -760,7 +711,7 @@ const ENTRIES: DryRunSampleEntry[] = [
             created: '2026-11-15T00:00:00Z',
             modified: '2026-11-15T00:00:00Z',
             targetUrl: SAMPLE_TARGET_URL,
-            dashboardUrl: null,
+            portalUrl: null,
           },
           results: resultListSample.results,
         }
@@ -866,11 +817,11 @@ function echoSkipDependencies(req: unknown): { skipDependencies?: true } {
 
 function entry(
   operationId: string,
-  method: DryRunMethod,
+  method: SampleMethod,
   pathTemplate: string,
-  body: unknown | DryRunSampleEntry['body'],
-): DryRunSampleEntry {
-  const bodyFn = typeof body === 'function' ? (body as DryRunSampleEntry['body']) : () => body;
+  body: unknown | SampleEntry['body'],
+): SampleEntry {
+  const bodyFn = typeof body === 'function' ? (body as SampleEntry['body']) : () => body;
   return {
     operationId,
     method,
@@ -892,7 +843,7 @@ export function findSample(
   method: string,
   url: string,
   requestBody?: unknown,
-): DryRunSampleEntry | undefined {
+): SampleEntry | undefined {
   const upper = method.toUpperCase();
   const pathOnly = extractPath(url);
   for (const e of ENTRIES) {
@@ -924,9 +875,3 @@ function extractPath(url: string): string {
   if (path.startsWith(PATH_PREFIX)) path = path.slice(PATH_PREFIX.length) || '/';
   return path;
 }
-
-/** Test-only export so `samples.test.ts` can iterate the catalog. */
-export const DRY_RUN_SAMPLE_ENTRIES: ReadonlyArray<DryRunSampleEntry> = ENTRIES;
-
-/** Test-only export so `samples.test.ts` can verify the route-template matcher directly. */
-export const buildDryRunPathPattern = buildPathPattern;

@@ -16,7 +16,6 @@ function baseDeps(overrides: Partial<VersionNoticeDeps> = {}): VersionNoticeDeps
     env: {},
     isTTY: true,
     outputMode: 'text',
-    dryRun: false,
     ...overrides,
   };
 }
@@ -63,11 +62,10 @@ describe('shouldWarnBelowFloor', () => {
     ).toBe(false);
   });
 
-  it('is gated off under --output json, --dry-run, and non-TTY', () => {
+  it('is gated off under --output json and non-TTY', () => {
     expect(shouldWarnBelowFloor({ minVersion: '1.0.0' }, baseDeps({ outputMode: 'json' }))).toBe(
       false,
     );
-    expect(shouldWarnBelowFloor({ minVersion: '1.0.0' }, baseDeps({ dryRun: true }))).toBe(false);
     expect(shouldWarnBelowFloor({ minVersion: '1.0.0' }, baseDeps({ isTTY: false }))).toBe(false);
   });
 });
@@ -140,15 +138,12 @@ describe('GitHub Actions pinned-version warning', () => {
     ).toBe(true);
   });
 
-  it('keeps the opt-out env and the dry-run gate', () => {
+  it('keeps the opt-out env gate', () => {
     expect(
       shouldWarnPinnedInActions(
         { minVersion: '1.0.0' },
         baseDeps({ env: { ...actions, TESTSPRITE_NO_UPDATE_NOTIFIER: '1' } }),
       ),
-    ).toBe(false);
-    expect(
-      shouldWarnPinnedInActions({ minVersion: '1.0.0' }, baseDeps({ env: actions, dryRun: true })),
     ).toBe(false);
   });
 

@@ -1,5 +1,5 @@
 <!--
-  User-facing content for `testsprite agent install` (skill: testsprite-ci).
+  User-facing content for `testsprite skills install` (skill: testsprite-ci).
   Body only — name + description frontmatter is emitted by the install wrapper.
   The cursor (.mdc), cline (.clinerules), and antigravity (experimental)
   wrappers reuse this body verbatim and swap only the frontmatter/header.
@@ -69,7 +69,7 @@ GitHub App is a browser step only the user can do.
 ## 2. Pick the environment the gate signs in with
 
 ```bash
-testsprite project env list <project-id>
+testsprite project env list --project <project-id>
 ```
 
 Choose the environment whose **account** the gate should sign in with. `ci run

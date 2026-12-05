@@ -28,7 +28,7 @@ function runOf(status: ResultRun['status'], runId = 'e1'): ResultRun {
     created: '2026-11-13T08:00:00.000Z',
     modified: '2026-11-13T08:00:00.000Z',
     targetUrl: 'https://staging.example.com',
-    dashboardUrl: null,
+    portalUrl: null,
   };
 }
 

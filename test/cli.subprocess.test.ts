@@ -47,6 +47,33 @@ function readFixtureBody(
   req.on('end', () => onBody(JSON.parse(body) as Record<string, unknown>));
 }
 
+/** What the fixture server answers a run preview with. */
+const PROJECT_PREVIEW = {
+  projectId: 'project_subproc',
+  total: 2,
+  tests: [
+    { testId: 'LOGIN-001', title: 'Logs in', requested: false },
+    { testId: 'PAY-001', title: 'Pays', requested: true },
+  ],
+  held: [],
+  environment: { id: 'env_subproc', name: 'staging' },
+  createsEnvironment: false,
+  targetUrl: 'https://example.com',
+  credits: 1,
+};
+
+const PROJECT_DELETE_IMPACT = {
+  projectId: 'project_subproc',
+  name: 'Subprocess project',
+  tests: 2,
+  environments: ['staging'],
+  schedules: [{ id: 'sch_subproc', name: 'Nightly' }],
+  testLists: [{ id: 'list_subproc', name: 'Smoke', tests: 1 }],
+  runsInFlight: [],
+};
+
+const previewBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+
 function fixtureResult(runId: string, testId: string) {
   return {
     resultId: `result_${testId}`,
@@ -73,6 +100,36 @@ beforeAll(async () => {
     requestCount++;
     const url = req.url ?? '/';
     businessRequests.push({ method: req.method ?? 'GET', url });
+    const answer = (body: unknown): void => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(body));
+    };
+    if (req.method === 'POST' && url === '/api/cli/v1/projects/project_subproc/runs/dry-run') {
+      readFixtureBody(req, body => {
+        previewBodies.push({ url, body });
+        answer(PROJECT_PREVIEW);
+      });
+      return;
+    }
+    if (req.method === 'POST' && url === '/api/cli/v1/testlist/list_launch_subproc/run/dry-run') {
+      readFixtureBody(req, body => {
+        previewBodies.push({ url, body });
+        answer({ listId: 'list_launch_subproc', projects: [PROJECT_PREVIEW], credits: 1 });
+      });
+      return;
+    }
+    if (req.method === 'GET' && url === '/api/cli/v1/projects/project_subproc/delete-impact') {
+      answer(PROJECT_DELETE_IMPACT);
+      return;
+    }
+    // A server that predates the previews: its router's own 404.
+    if (url === '/api/cli/v1/projects/project_subproc/env/staging/delete-impact') {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({ message: `Cannot GET ${url}`, error: 'Not Found', statusCode: 404 }),
+      );
+      return;
+    }
     if (req.method === 'POST' && url === '/api/cli/v1/projects/project_subproc/runs') {
       readFixtureBody(req, body => {
         launchBodies.push({ url, body });
@@ -513,10 +570,11 @@ function runCli(
   args: string[],
   envOverrides: Record<string, string> = {},
   timeoutMs = 20_000,
+  cwd = REPO_ROOT,
 ): Promise<SpawnResult> {
   return new Promise((resolveResult, rejectResult) => {
     const child = spawn('node', [BIN_PATH, ...args], {
-      cwd: REPO_ROOT,
+      cwd,
       // A failed parser regression must not leave a 600-second polling child alive.
       timeout: timeoutMs,
       killSignal: 'SIGKILL',
@@ -577,44 +635,56 @@ describe('single root run subprocess contract', () => {
     ]);
   });
 
-  it('previews an unfiltered project from the root without launching it', async () => {
+  it('run --project --dry-run asks the server what would start, and starts nothing', async () => {
     const before = businessRequests.length;
+    const launchesBefore = launchBodies.length;
+    const previewsBefore = previewBodies.length;
     const result = await runCli(
-      ['--dry-run', '--output', 'json', 'run', '--project', 'project_subproc'],
+      ['--output', 'json', 'run', '--project', 'project_subproc', '--dry-run'],
       isolatedEnv(),
     );
     expect(result.exitCode, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({
+    expect(JSON.parse(result.stdout)).toEqual({
       dryRun: true,
-      requests: [{ method: 'POST', path: '/api/cli/v1/projects/project_subproc/runs' }],
+      projects: [{ ...PROJECT_PREVIEW, tunnel: false }],
+      credits: 1,
     });
-    const preview = JSON.parse(result.stdout);
-    expect(preview.requests).toHaveLength(1);
-    expect(preview.requests[0].body).not.toHaveProperty('testIds');
-    // At most the read of the project's environments, which decides whether a tunnel is needed.
-    expect(businessRequests.slice(before)).toEqual(
-      businessRequests
-        .slice(before)
-        .filter(
-          row => row.method === 'GET' && row.url === '/api/cli/v1/projects/project_subproc/env',
-        ),
-    );
+    expect(previewBodies.slice(previewsBefore)).toEqual([
+      { url: '/api/cli/v1/projects/project_subproc/runs/dry-run', body: {} },
+    ]);
+    expect(launchBodies).toHaveLength(launchesBefore);
+    // Reads, and the one question: no run, no tunnel, no telemetry of a run.
+    expect(businessRequests.slice(before).filter(row => row.method !== 'GET')).toEqual([
+      { method: 'POST', url: '/api/cli/v1/projects/project_subproc/runs/dry-run' },
+    ]);
   }, 30_000);
 
-  it('previews a saved list from the root without business requests', async () => {
-    const before = requestCount;
+  it('run --project --dry-run in text names the tests and the cost', async () => {
     const result = await runCli(
-      ['--dry-run', '--output', 'json', 'run', '--testlist', 'list_subproc'],
+      ['run', '--project', 'project_subproc', '--dry-run'],
       isolatedEnv(),
     );
     expect(result.exitCode, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({
+    expect(result.stdout).toContain('[dry-run] Nothing was started or charged.');
+    expect(result.stdout).toContain('    LOGIN-001  Logs in  (dependency)');
+    expect(result.stdout).toContain('  estimated cost: 1 credit');
+  }, 30_000);
+
+  it('run --testlist --dry-run asks the server once and starts nothing', async () => {
+    const before = businessRequests.length;
+    const result = await runCli(
+      ['--output', 'json', 'run', '--testlist', 'list_launch_subproc', '--dry-run'],
+      isolatedEnv(),
+    );
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
       dryRun: true,
-      runs: [],
-      results: [],
-      requests: [{ method: 'POST', path: '/api/cli/v1/testlist/list_subproc/run' }],
+      projects: [{ ...PROJECT_PREVIEW, tunnel: false }],
+      credits: 1,
     });
-    expect(requestCount).toBe(before);
+    expect(businessRequests.slice(before).filter(row => row.method !== 'GET')).toEqual([
+      { method: 'POST', url: '/api/cli/v1/testlist/list_launch_subproc/run/dry-run' },
+    ]);
   }, 30_000);
 
   it('launches one whole-project execution and waits for its late integration result', async () => {
@@ -845,7 +915,6 @@ describe('single root run subprocess contract', () => {
     ['run', '--testlist', 'list_subproc', '--env', 'staging'],
     ['run', '--testlist', 'list_subproc', '--target-url', 'https://example.com'],
     ['run', '--testlist', 'list_subproc', '--tunnel-client', 'tunnel_subproc'],
-    ['run', '--testlist', 'list_subproc', '--no-cancel-on-interrupt'],
     ['run', '--testlist', 'list_subproc', '--skip-dependencies'],
     ['run', '--testlist', 'list_subproc', '--filter', 'fixture'],
   ])('refuses invalid root selectors/options %j without requests or artifacts', async (...args) => {
@@ -974,24 +1043,14 @@ describe('single root run subprocess contract', () => {
     ]);
   }, 30_000);
 
-  it('retains global dry-run and output options before a lifecycle child', async () => {
+  it('refuses the launch option --dry-run before a lifecycle child, with no request', async () => {
     const before = requestCount;
     const result = await runCli(
-      [
-        'run',
-        '--dry-run',
-        '--output',
-        'json',
-        '--profile',
-        'run-contract',
-        'cancel',
-        'run_subproc',
-      ],
+      ['run', '--dry-run', '--output', 'json', 'cancel', 'run_subproc'],
       isolatedEnv(),
     );
-    expect(result.exitCode, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout).runs).toHaveLength(1);
-    expect(result.stderr).toContain('[dry-run]');
+    expect(result.exitCode, result.stderr).toBe(5);
+    expect(JSON.parse(result.stderr).error.nextAction).toContain('--dry-run is a launch option');
     expect(requestCount).toBe(before);
   });
 
@@ -1188,8 +1247,8 @@ describe('invalid --output is rejected uniformly (exit 5)', () => {
   // unusable for the error envelope, so it is rendered in text mode (the catch
   // block in index.ts falls back to text for an unrecognised --output).
 
-  it('agent list --output josn exits 5 with an actionable message (offline command)', async () => {
-    const result = await runCli(['--output', 'josn', 'agent', 'list'], {});
+  it('skills list --output josn exits 5 with an actionable message (offline command)', async () => {
+    const result = await runCli(['--output', 'josn', 'skills', 'list'], {});
     expect(result.exitCode).toBe(5);
     expect(result.stderr).toContain('must be one of: json, text');
   }, 30_000);
@@ -1322,20 +1381,23 @@ describe('test list subprocess', () => {
     expect(result.stdout).toContain('--page-size');
   }, 30_000);
 
-  it('missing --project exits 5 with VALIDATION_ERROR (typed envelope)', async () => {
-    const result = await runCli(['--output', 'json', 'test', 'list'], {
-      TESTSPRITE_API_KEY: 'sk-user-subproc',
-      TESTSPRITE_API_URL: baseUrl,
-    });
+  it('no project anywhere exits 5 with VALIDATION_ERROR (typed envelope)', async () => {
+    // In a folder no `project create` or `plan` has run in: the repository
+    // root remembers one after other suites here create projects.
+    const result = await runCli(
+      ['--output', 'json', 'test', 'list'],
+      { TESTSPRITE_API_KEY: 'sk-user-subproc', TESTSPRITE_API_URL: baseUrl },
+      20_000,
+      mkdtempSync(join(tmpdir(), 'ts-test-list-')),
+    );
     // Per the CLI error spec §2 ("missing required field" → VALIDATION_ERROR)
     // and §6 (VALIDATION_ERROR → exit 5), so JSON consumers can branch on
     // `error.code` instead of a generic Commander exit-1 string.
     expect(result.exitCode).toBe(5);
-    const parsed = JSON.parse(result.stderr) as {
-      error: { code: string; details: { field: string } };
-    };
+    const parsed = JSON.parse(result.stderr) as { error: { code: string; message: string } };
     expect(parsed.error.code).toBe('VALIDATION_ERROR');
-    expect(parsed.error.details.field).toBe('project');
+    expect(parsed.error.message).toContain('--project <id>');
+    expect(parsed.error.message).toContain('TESTSPRITE_PROJECT_ID');
   }, 30_000);
 
   it('--type=junk exits 5 with VALIDATION_ERROR (local validation)', async () => {
@@ -1423,7 +1485,7 @@ describe('AMBIGUOUS_ORG conflict rendering (test get)', () => {
 });
 
 describe('auth remove subprocess', () => {
-  it('removes the profile file entry and exits 0', async () => {
+  it('needs --confirm, then removes the profile file entry and exits 0', async () => {
     // First configure a profile (via the consolidated `setup` path)
     const configureResult = await runCli(['setup', '--from-env', '--no-agent'], {
       TESTSPRITE_API_KEY: 'sk-user-subproc',
@@ -1431,7 +1493,12 @@ describe('auth remove subprocess', () => {
     });
     expect(configureResult.exitCode).toBe(0);
 
-    const removeResult = await runCli(['auth', 'remove']);
+    const refused = await runCli(['auth', 'remove']);
+    expect(refused.exitCode).toBe(5);
+    expect(refused.stderr).toContain('Refusing to remove the stored API key without --confirm.');
+    expect(existsSync(join(tmpHome, '.testsprite', 'credentials'))).toBe(true);
+
+    const removeResult = await runCli(['auth', 'remove', '--confirm']);
     expect(removeResult.exitCode).toBe(0);
     expect(removeResult.stdout).toContain('Removed credentials');
   }, 30_000);
@@ -1463,88 +1530,169 @@ describe('setup --from-env subprocess', () => {
 });
 
 /**
- * P6 dry-run smoke. Each command must run end-to-end without an API
- * key, without network access (the local server is up but we never
- * point at it), and without writing to disk. Stdout is the canned
- * sample envelope; stderr carries the dry-run banner and any
- * "would write" annotations.
+ * `--dry-run` belongs to the commands whose effect cannot be read from their
+ * arguments. Everywhere else it is an unknown option, and the error says
+ * which commands still preview.
  */
-describe('--dry-run subprocess smoke', () => {
-  it('project list --dry-run returns canned ProjectList without auth', async () => {
-    const result = await runCli(['project', 'list', '--dry-run', '--output', 'json']);
-    expect(result.exitCode).toBe(0);
-    const parsed = JSON.parse(result.stdout) as { items: unknown[]; nextToken: null };
-    expect(parsed.items.length).toBeGreaterThan(0);
-    expect(parsed.nextToken).toBeNull();
-    expect(result.stderr).toContain('[dry-run] sample response');
+describe('--dry-run subprocess contract', () => {
+  const serverEnv = () => ({
+    TESTSPRITE_API_KEY: 'sk-user-subproc',
+    TESTSPRITE_API_URL: baseUrl,
+    TESTSPRITE_NO_TELEMETRY: '1',
+  });
+  const PREVIEWS =
+    'testsprite run, testsprite ci run, testsprite project delete, testsprite testlist delete, ' +
+    'testsprite project env delete';
+  /** Never created: `skills install --dry-run` is refused before it writes. */
+  const AGENT_DIR = join(tmpdir(), `testsprite-subproc-agent-dry-run-${process.pid}`);
+
+  it.each([
+    [['project', 'list'], 'project list'],
+    [['setup', '--no-agent'], 'setup'],
+    [['auth', 'status'], 'auth status'],
+    [['schedule', 'delete', 'sch_subproc'], 'schedule delete'],
+    [['usage'], 'usage'],
+    [['skills', 'install', 'claude', '--dir', AGENT_DIR], 'skills install'],
+  ])(
+    '%j --dry-run is an unknown option that points at the five commands',
+    async (args, path) => {
+      const before = requestCount;
+      const text = await runCli([...args, '--dry-run'], serverEnv());
+      expect(text.exitCode, text.stderr).toBe(5);
+      expect(text.stdout).toBe('');
+      expect(text.stderr).toContain("error: unknown option '--dry-run'");
+      expect(text.stderr).toContain(
+        `\`${path} --dry-run\` was removed in 0.19.0; \`--dry-run\` now previews only ${PREVIEWS}`,
+      );
+      const json = await runCli(['--output', 'json', ...args, '--dry-run'], serverEnv());
+      expect(json.exitCode).toBe(5);
+      expect(JSON.parse(json.stderr).error).toMatchObject({
+        code: 'VALIDATION_ERROR',
+        nextAction: expect.stringContaining(`\`${path} --dry-run\` was removed in 0.19.0`),
+      });
+      expect(requestCount).toBe(before);
+      expect(existsSync(AGENT_DIR)).toBe(false);
+    },
+    30_000,
+  );
+
+  it.each([
+    [['run', 'test_subproc'], 'run'],
+    [['ci', 'run', 'test_subproc'], 'ci run'],
+    [
+      ['project', 'env', 'create', '--name', 'default', '--url', 'https://example.test'],
+      'project env create',
+    ],
+    [['testlist', 'add', 'list_subproc', 'test_subproc'], 'testlist add'],
+    [['schedule', 'delete', 'sch_subproc', '--confirm'], 'schedule delete'],
+  ])(
+    '%j --idempotency-key is an unknown option that says to drop it',
+    async (args, path) => {
+      const before = requestCount;
+      const pointer = `\`${path} --idempotency-key\` was removed in 0.19.0; drop the option`;
+      const text = await runCli([...args, '--idempotency-key=subproc-key-123'], serverEnv());
+      expect(text.exitCode, text.stderr).toBe(5);
+      expect(text.stdout).toBe('');
+      expect(text.stderr).toContain(pointer);
+      const json = await runCli(
+        ['--output', 'json', ...args, '--idempotency-key', 'subproc-key-123'],
+        serverEnv(),
+      );
+      expect(json.exitCode).toBe(5);
+      expect(JSON.parse(json.stderr).error).toMatchObject({
+        code: 'VALIDATION_ERROR',
+        nextAction: pointer,
+      });
+      expect(requestCount).toBe(before);
+    },
+    30_000,
+  );
+
+  it.each([
+    [['run', 'test_subproc'], 'run', '--skip-preflight'],
+    [['run', 'test_subproc'], 'run', '--no-cancel-on-interrupt'],
+    [['ci', 'run', '--project', 'project_subproc'], 'ci run', '--skip-preflight'],
+    [
+      ['project', 'env', 'create', '--name', 'local', '--url', 'http://localhost:5173'],
+      'project env create',
+      '--skip-preflight',
+    ],
+    [
+      ['project', 'env', 'update', 'local', '--url', 'http://localhost:5173'],
+      'project env update',
+      '--skip-preflight',
+    ],
+  ])(
+    '%j %s %s is an unknown option with no replacement',
+    async (args, path, option) => {
+      const before = requestCount;
+      const pointer = `\`${path} ${option}\` was removed in 0.19.0; there is no replacement`;
+      const text = await runCli([...args, option], serverEnv());
+      expect(text.exitCode, text.stderr).toBe(5);
+      expect(text.stdout).toBe('');
+      expect(text.stderr).toContain(`error: unknown option '${option}'`);
+      expect(text.stderr).toContain(pointer);
+      const json = await runCli(['--output', 'json', ...args, option], serverEnv());
+      expect(json.exitCode).toBe(5);
+      expect(JSON.parse(json.stderr).error).toMatchObject({
+        code: 'VALIDATION_ERROR',
+        nextAction: expect.stringContaining(pointer),
+      });
+      expect(requestCount).toBe(before);
+    },
+    30_000,
+  );
+
+  it('before the command it is no longer a global option, and nothing runs', async () => {
+    const before = requestCount;
+    const result = await runCli(['--dry-run', 'run', '--project', 'project_subproc'], serverEnv());
+    expect(result.exitCode, result.stderr).toBe(5);
+    expect(result.stderr).toContain("error: unknown option '--dry-run'");
+    expect(result.stderr).toContain(
+      `\`--dry-run\` is no longer a global option; put it after the command it previews (${PREVIEWS})`,
+    );
+    expect(requestCount).toBe(before);
   }, 30_000);
 
-  it('project get --dry-run returns canned Project without auth', async () => {
-    const result = await runCli([
-      'project',
-      'get',
-      'proj_anything',
-      '--dry-run',
-      '--output',
-      'json',
+  it('project delete --dry-run lists what would go, without --confirm and without deleting', async () => {
+    const before = businessRequests.length;
+    const result = await runCli(['project', 'delete', 'project_subproc', '--dry-run'], serverEnv());
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).toBe(
+      [
+        '[dry-run] Nothing was deleted.',
+        'Deleting project Subprocess project (project_subproc) would delete:',
+        '  2 tests and their results',
+        '  1 environment: staging',
+        '  1 schedule:',
+        '    Nightly (sch_subproc)',
+        '1 test list would lose tests (the lists stay):',
+        '    Smoke (list_subproc): 1 test',
+        '',
+      ].join('\n'),
+    );
+    expect(businessRequests.slice(before)).toEqual([
+      { method: 'GET', url: '/api/cli/v1/projects/project_subproc/delete-impact' },
     ]);
-    expect(result.exitCode).toBe(0);
-    const parsed = JSON.parse(result.stdout) as { id: string };
-    expect(parsed.id).toBeTruthy();
+
+    const json = await runCli(
+      ['--output', 'json', 'project', 'delete', 'project_subproc', '--dry-run'],
+      serverEnv(),
+    );
+    expect(JSON.parse(json.stdout)).toEqual({ dryRun: true, ...PROJECT_DELETE_IMPACT });
   }, 30_000);
 
-  it('test list --dry-run returns canned TestList', async () => {
-    const result = await runCli([
-      'test',
-      'list',
-      '--project',
-      'proj_anything',
-      '--dry-run',
-      '--output',
-      'json',
-    ]);
-    expect(result.exitCode).toBe(0);
-    const parsed = JSON.parse(result.stdout) as { items: unknown[] };
-    expect(parsed.items.length).toBeGreaterThan(0);
-  }, 30_000);
-
-  it('setup --dry-run does NOT prompt and does NOT write credentials', async () => {
-    // No TESTSPRITE_API_KEY in env; if dry-run actually called the prompt
-    // path the subprocess would block waiting on stdin and the test would
-    // time out. The fact that it exits 0 within the timeout proves it
-    // skipped the prompt.
-    const credPath = join(tmpHome, '.testsprite', 'credentials');
-    // Make sure any previous test didn't leave one behind.
-    rmSync(credPath, { force: true });
-    const result = await runCli(['setup', '--dry-run', '--no-agent', '--output', 'json']);
-    expect(result.exitCode).toBe(0);
-    expect(existsSync(credPath)).toBe(false);
-    expect(result.stderr).toContain('[dry-run]');
-    expect(result.stderr).toContain('would configure profile');
-  }, 30_000);
-
-  it('auth status --dry-run returns canned MeResponse without auth', async () => {
-    const result = await runCli(['auth', 'status', '--dry-run', '--output', 'json']);
-    expect(result.exitCode).toBe(0);
-    const parsed = JSON.parse(result.stdout) as { userId: string; scopes: string[] };
-    expect(parsed.userId).toBeTruthy();
-    expect(parsed.scopes.length).toBeGreaterThan(0);
-  }, 30_000);
-
-  it('auth remove --dry-run does NOT delete credentials', async () => {
-    // First configure a real profile so there's something to (not) delete.
-    await runCli(['setup', '--from-env', '--no-agent'], {
-      TESTSPRITE_API_KEY: 'sk-user-keep-me',
-      TESTSPRITE_API_URL: baseUrl,
-    });
-    const credPath = join(tmpHome, '.testsprite', 'credentials');
-    expect(existsSync(credPath)).toBe(true);
-
-    const result = await runCli(['auth', 'remove', '--dry-run']);
-    expect(result.exitCode).toBe(0);
-    expect(existsSync(credPath)).toBe(true);
-    expect(result.stderr).toContain('[dry-run]');
-    expect(result.stderr).toContain('would remove credentials');
+  it('a server without the preview route: exit 7, and the delete is not sent', async () => {
+    const before = businessRequests.length;
+    const result = await runCli(
+      ['project', 'env', 'delete', 'staging', '--project', 'project_subproc', '--dry-run'],
+      serverEnv(),
+    );
+    expect(result.exitCode, result.stderr).toBe(7);
+    expect(result.stderr).toContain(
+      'This server cannot preview `testsprite project env delete` yet.',
+    );
+    expect(businessRequests.slice(before).every(row => row.method === 'GET')).toBe(true);
   }, 30_000);
 });
 
@@ -1623,12 +1771,22 @@ describe('the other removed commands and options say where they went', () => {
     [
       ['project', 'update', 'p_x', '--password=hunter2'],
       "unknown option '--password=[REDACTED]'",
-      /testsprite project env update <project-id> <name>/,
+      /testsprite project env update <name> --project <project-id>/,
     ],
     [
       ['project', 'create', '--name', 'n', '--url=https://u:hunter2@host.example/x'],
       "unknown option '--url=[REDACTED]'",
-      /testsprite project env create <project-id>/,
+      /testsprite project env create --name default --url <url>/,
+    ],
+    [
+      ['project', 'env', 'get', 'p_x', 'demo'],
+      "too many arguments for 'get'. Expected 1 argument but got 2.",
+      /testsprite project env get <name> --project <project-id>$/,
+    ],
+    [
+      ['project', 'env', 'list', 'p_x'],
+      "too many arguments for 'list'. Expected 0 arguments but got 1.",
+      /testsprite project env list --project <project-id>$/,
     ],
     [
       ['run', '--project', 'p_x', '--status', 'failed'],

@@ -8,7 +8,7 @@ function conversation(over: Partial<Conversation>): Conversation {
     id: 'c1',
     projectId: 'p1',
     title: null,
-    url: 'https://portal/c1',
+    portalUrl: 'https://portal/c1',
     state: 'working',
     model: 'claude-opus-5-5',
     lastSeq: 0,

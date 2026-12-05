@@ -117,7 +117,7 @@ async function writeBackup(agentFs: AgentFs, abs: string, existing: string): Pro
 /**
  * Build the section block to inject (sentinels + marker + body + trailing
  * newline). The provenance marker line sits just inside the BEGIN sentinel so
- * `agent status` can fingerprint the section. The same skill set + CLI version
+ * `skills status` can fingerprint the section. The same skill set + CLI version
  * + body always produce byte-identical output, so the classifySection
  * 'unchanged' fast-path keeps working across re-installs.
  * Uses \n throughout; the caller handles CRLF normalisation.
@@ -281,7 +281,6 @@ export type InstallAction =
   | 'skipped'
   | 'blocked'
   | 'updated'
-  | 'dry-run'
   | 'section-installed'
   | 'section-updated'
   | 'section-unchanged';
@@ -330,8 +329,8 @@ interface InstallOptions extends CommonOptions {
 
 /**
  * Per-invocation cache in front of {@link ownFileBodyFor}, so each (target, skill)
- * pair reads its asset once. `agent install` (which stamps the body's hash into the
- * marker) and `agent status` (which re-derives it) share this rather than keeping
+ * pair reads its asset once. `skills install` (which stamps the body's hash into the
+ * marker) and `skills status` (which re-derives it) share this rather than keeping
  * private copies that could silently disagree.
  */
 function makeOwnFileBodyResolver(): (target: AgentTarget, skill: string) => string {
@@ -473,7 +472,7 @@ export async function runInstall(opts: InstallOptions, deps: AgentDeps = {}): Pr
       const aggregate = buildCodexAggregate(skills);
       // ONE marker for the whole managed section: it names every aggregated
       // skill ('+'-joined) and hashes the canonical aggregate body, so
-      // `agent status` can attribute and fingerprint the section per skill.
+      // `skills status` can attribute and fingerprint the section per skill.
       codexSectionCache = buildSection(
         aggregate,
         buildSkillMarker(skills.join(MARKER_SKILL_SEPARATOR), aggregate),
@@ -483,9 +482,6 @@ export async function runInstall(opts: InstallOptions, deps: AgentDeps = {}): Pr
   };
 
   const results: InstallResult[] = [];
-
-  // Track bytes for dry-run output
-  const dryRunLines: { abs: string; bytes: number; note: string }[] = [];
 
   // 5. Process each target
   for (const t of targets) {
@@ -502,77 +498,6 @@ export async function runInstall(opts: InstallOptions, deps: AgentDeps = {}): Pr
         throw new CLIError(`refusing to write outside --dir: ${relPath}`, 5);
       }
       const section = getCodexSection();
-
-      if (opts.dryRun) {
-        // Dry-run: report what would happen without writing disk.
-        //
-        // [P2] Apply the SAME symlink fail-close guard as the real install path.
-        // Without this, a symlinked AGENTS.md gets followed in dry-run even
-        // though the real install would refuse (exit 5). Run inspectTargetPath
-        // first; only lstat-check the final file (not write) after that.
-        const dryRunSt = await inspectTargetPath(agentFs, root, relPath);
-        if (dryRunSt !== null && !dryRunSt.isFile) {
-          throw new CLIError(
-            `${relPath} exists but is not a regular file — remove it and re-run.`,
-            5,
-          );
-        }
-
-        // We DO read the existing file (if present) to compute the
-        // would-be byte count and emit the 32 KiB budget warning — without
-        // this the warning was silently absent on --dry-run runs.
-        //
-        // Measure the ACTUAL composed result via the same
-        // classifySection + composeManagedFile pipeline the real install
-        // uses — `existing + section` double-counts the old block on the
-        // replace path and misses the append separator. Read failures other
-        // than ENOENT are surfaced (EACCES/EIO must not read as "absent" —
-        // absence is already represented by dryRunSt === null).
-        const bytes = Buffer.byteLength(section, 'utf8');
-        let wouldBeContent = section;
-        if (dryRunSt !== null) {
-          let existing: string | null;
-          try {
-            existing = await agentFs.readFile(abs);
-          } catch (err) {
-            if (err instanceof Error && (err as NodeJS.ErrnoException).code === 'ENOENT') {
-              existing = null; // raced away between lstat and read → would-be = create
-            } else {
-              throw new CLIError(
-                `cannot read ${relPath} for dry-run: ${err instanceof Error ? err.message : String(err)}`,
-                5,
-              );
-            }
-          }
-          if (existing !== null) {
-            const state = classifySection(existing, section);
-            if (state.kind === 'corrupt') {
-              // The real install would refuse with exit 5 — dry-run reports
-              // the same outcome rather than a misleading success.
-              throw new CLIError(
-                `${relPath} contains a malformed TestSprite sentinel (BEGIN without END or vice-versa). ` +
-                  `Manually remove the partial sentinel block and re-run.`,
-                5,
-              );
-            }
-            wouldBeContent =
-              state.kind === 'unchanged'
-                ? existing
-                : state.kind === 'create'
-                  ? section
-                  : composeManagedFile(state, section);
-          }
-        }
-        const wouldBeBytes = Buffer.byteLength(wouldBeContent, 'utf8');
-        if (wouldBeBytes > AGENTS_MD_CODEX_BUDGET_BYTES) {
-          stderrFn(
-            `[warn] ${relPath} will be ${wouldBeBytes} bytes after this write — Codex may not load content beyond its 32 KiB (${AGENTS_MD_CODEX_BUDGET_BYTES} byte) budget. Trim AGENTS.md to stay within the limit.`,
-          );
-        }
-        dryRunLines.push({ abs, bytes, note: 'managed section' });
-        results.push({ target: t, path: relPath, action: 'dry-run', skills: [...skills] });
-        continue;
-      }
 
       // Inspect the target path via lstat walk (symlink-safe, same as own-file).
       const st = await inspectTargetPath(agentFs, root, relPath);
@@ -677,24 +602,6 @@ export async function runInstall(opts: InstallOptions, deps: AgentDeps = {}): Pr
       }
       const content = renderForTarget(t, skill, ownFileBodyFor(t, skill)).content;
 
-      if (opts.dryRun) {
-        // Apply the SAME symlink fail-close guard as the real install path
-        // below (the codex managed-section branch already does this). Without
-        // it, dry-run reports success for a planted symlink that the real
-        // install would refuse with exit 5.
-        const dryRunSt = await inspectTargetPath(agentFs, root, relPath);
-        if (dryRunSt !== null && !dryRunSt.isFile) {
-          throw new CLIError(
-            `${relPath} exists but is not a regular file — remove it and re-run.`,
-            5,
-          );
-        }
-        const bytes = Buffer.byteLength(content, 'utf8');
-        dryRunLines.push({ abs, bytes, note: '' });
-        results.push({ target: t, path: relPath, action: 'dry-run', skills: [skill] });
-        continue;
-      }
-
       // Inspect the target path: refuse to traverse or write through a symlink
       // (fs writes follow symlinks, which would let a planted symlink escape
       // --dir), and reject a non-regular-file landing path. The lexical guard
@@ -756,15 +663,6 @@ export async function runInstall(opts: InstallOptions, deps: AgentDeps = {}): Pr
     }
   }
 
-  // 6. Dry-run output
-  if (opts.dryRun) {
-    stderrFn('[dry-run] no files written — preview only');
-    for (const { abs, bytes, note } of dryRunLines) {
-      const suffix = note ? ` (${note}, ${bytes} bytes)` : ` (${bytes} bytes)`;
-      stderrFn(`[dry-run] would write ${abs}${suffix}`);
-    }
-  }
-
   // 7. Blocked hints
   for (const r of results) {
     if (r.action === 'blocked') {
@@ -783,7 +681,7 @@ export async function runInstall(opts: InstallOptions, deps: AgentDeps = {}): Pr
   // 8b. Reload hint. A coding agent reads its skill/rule files at
   // session start, so a session already open when we wrote the file won't pick
   // it up. Fire only when something actually changed on disk — silent on
-  // skipped/unchanged/blocked/dry-run and in --output json. Targets are
+  // skipped/unchanged/blocked and in --output json. Targets are
   // de-duplicated (own-file targets produce one result per skill).
   if (opts.output === 'text') {
     const changedTargets = [
@@ -820,7 +718,7 @@ export interface ListResult {
 /**
  * Display name for the AGENT column. Experimental targets get an "(exp.)" tag so
  * support maturity stays visible without a dedicated STATUS column — a bare
- * `ga`/`experimental` column reads like install state, which is `agent status`'s
+ * `ga`/`experimental` column reads like install state, which is `skills status`'s
  * job, not this catalog's.
  */
 function agentDisplayName(target: AgentTarget, status: string): string {
@@ -855,7 +753,7 @@ export async function runList(opts: CommonOptions, deps: AgentDeps = {}): Promis
   // (with an "(exp.)" maturity tag), the skill, and where it lands. STATUS and
   // MODE stay in the JSON shape for back-compat but are dropped from the human
   // table — MODE is an internal write strategy, and STATUS (ga/experimental)
-  // reads like install state, which lives in `agent status`.
+  // reads like install state, which lives in `skills status`.
   out.print(results, data => {
     const items = data as ListResult[];
     const header = `${'AGENT'.padEnd(20)} ${'SKILL'.padEnd(20)} PATH`;
@@ -869,7 +767,7 @@ export async function runList(opts: CommonOptions, deps: AgentDeps = {}): Promis
   // never pollute the JSON stream).
   if (opts.output === 'text') {
     stderrFn(
-      'Run `testsprite agent status` to see which of these skills are installed in this project.',
+      'Run `testsprite skills status` to see which of these skills are installed in this project.',
     );
   }
 }
@@ -879,13 +777,13 @@ export async function runList(opts: CommonOptions, deps: AgentDeps = {}): Promis
 // ---------------------------------------------------------------------------
 
 /**
- * Health of one installed skill artifact, as reported by `agent status`.
+ * Health of one installed skill artifact, as reported by `skills status`.
  *
  * Decision order (first match wins):
  *  - 'absent'   : nothing at the landing path (codex: no managed section,
  *                 including an AGENTS.md that exists without our sentinels).
  *  - 'corrupt'  : codex only. Dangling or duplicated sentinels, the same
- *                 classification `agent install` refuses on; status REPORTS it
+ *                 classification `skills install` refuses on; status REPORTS it
  *                 instead of refusing.
  *  - 'unmarked' : artifact present but carries no testsprite-skill marker
  *                 (installed before markers existed), or the landing path is
@@ -1038,7 +936,7 @@ async function classifyManagedSectionStates(
 }
 
 /**
- * `agent status`: one row per (target × default skill), each classified per
+ * `skills status`: one row per (target × default skill), each classified per
  * the {@link SkillArtifactState} contract. Exit contract: returns normally
  * (exit 0) when every row is 'ok' or 'absent'; throws CLIError exit 1 when any
  * row is stale/modified/unmarked/corrupt, so the command can gate CI.
@@ -1115,7 +1013,7 @@ export async function runStatus(opts: StatusOptions, deps: AgentDeps = {}): Prom
   );
   if (needingAttention.length > 0) {
     throw new CLIError(
-      `${needingAttention.length} skill artifact(s) need attention (stale/modified/unmarked/corrupt); re-run \`testsprite agent install\` (add --force for own-file targets) to refresh them.`,
+      `${needingAttention.length} skill artifact(s) need attention (stale/modified/unmarked/corrupt); re-run \`testsprite skills install\` (add --force for own-file targets) to refresh them.`,
       1,
     );
   }
@@ -1129,8 +1027,32 @@ function collect(v: string, prev: string[]): string[] {
   return prev.concat(v);
 }
 
-export function createAgentCommand(deps: AgentDeps = {}): Command {
-  const agent = new Command('agent')
+/** The group's name until it was renamed `skills`; it still works, hidden. */
+export const DEPRECATED_GROUP_NAME = 'agent';
+
+/**
+ * The `skills` group under its old name, `agent`. Installed skill files, CI
+ * steps (`agent status` exits 1 to gate) and older `doctor` output spell it, so
+ * it runs the same commands and, in text output, names the new spelling on
+ * stderr first. The
+ * caller registers it hidden, which keeps it out of `--help`.
+ */
+export function createDeprecatedAgentCommand(deps: AgentDeps = {}): Command {
+  const group = createSkillsCommand(deps, DEPRECATED_GROUP_NAME);
+  group.hook('preAction', (_group, actionCommand) => {
+    // Under --output json a failure's stderr is one JSON document; a line
+    // before it would make it unreadable.
+    if (resolveCommonOptions(actionCommand).output === 'json') return;
+    terminalSafeWriter(deps.stderr)(
+      `[warn] \`testsprite ${DEPRECATED_GROUP_NAME}\` is now \`testsprite skills\`; ` +
+        `run \`testsprite skills ${actionCommand.name()}\` instead. The old name still works.`,
+    );
+  });
+  return group;
+}
+
+export function createSkillsCommand(deps: AgentDeps = {}, name = 'skills'): Command {
+  const agent = new Command(name)
     .summary('Install TestSprite guidance into coding-agent config')
     .description(
       'Install TestSprite guidance into coding-agent config (Claude Code, Cursor, Cline, Antigravity, Kiro, Windsurf, Copilot, Codex)',
@@ -1141,7 +1063,7 @@ export function createAgentCommand(deps: AgentDeps = {}): Command {
     .summary('Write the TestSprite agent skills into a project')
     .description(
       'Write the TestSprite agent skills (verification loop + first-run onboarding) into a project for a coding agent. ' +
-        'Targets may be positional (`agent install cursor codex`) and/or via --target; they are merged.',
+        'Targets may be positional (`skills install cursor codex`) and/or via --target; they are merged.',
     )
     .option(
       '--target <t>',
@@ -1164,7 +1086,7 @@ export function createAgentCommand(deps: AgentDeps = {}): Command {
     .addHelpText('after', GLOBAL_OPTS_HINT)
     .action(
       async (
-        // Positional targets: `agent install cursor` previously parsed
+        // Positional targets: `skills install cursor` previously parsed
         // as zero targets (Commander silently drops undeclared positionals),
         // silently falling through to the non-TTY default-to-claude path — so
         // 7 of the 8 documented one-liners installed the WRONG agent's skill
@@ -1174,7 +1096,12 @@ export function createAgentCommand(deps: AgentDeps = {}): Command {
         // unchanged, so an unknown name (positional or flag) still rejects with
         // exit 5 instead of silently defaulting.
         positionalTargets: string[],
-        cmdOpts: { target: string[]; skill: string[]; dir?: string; force?: boolean },
+        cmdOpts: {
+          target: string[];
+          skill: string[];
+          dir?: string;
+          force?: boolean;
+        },
         command: Command,
       ) => {
         await runInstall(
@@ -1194,7 +1121,7 @@ export function createAgentCommand(deps: AgentDeps = {}): Command {
     .command('list')
     .summary('List installable agent targets and skills')
     .description(
-      'List the agent targets and skills this CLI can install and where each lands (run `testsprite agent status` to see what is installed here)',
+      'List the agent targets and skills this CLI can install and where each lands (run `testsprite skills status` to see what is installed here)',
     )
     .addHelpText('after', GLOBAL_OPTS_HINT)
     .action(async (_o, command: Command) => {
@@ -1228,7 +1155,6 @@ function resolveCommonOptions(command: Command, env?: NodeJS.ProcessEnv): Common
     endpointUrl: globals.endpointUrl,
     debug: globals.debug ?? false,
     verbose: globals.verbose ?? false,
-    dryRun: globals.dryRun ?? false,
   };
 }
 

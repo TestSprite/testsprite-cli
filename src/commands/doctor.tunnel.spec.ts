@@ -140,16 +140,6 @@ describe('doctor — Local tunnel', () => {
     expect(check?.detail).toMatch(/not available/i);
   });
 
-  it('is skipped under --dry-run', async () => {
-    const report = await runDoctor(
-      { profile: 'default', output: 'json', debug: false, dryRun: true },
-      { ...makeCreds(), stdout: () => {}, stderr: () => {} },
-    );
-    const check = report.checks.find(c => c.name === 'Local tunnel');
-    expect(check?.status).toBe('warn');
-    expect(check?.detail).toMatch(/skipped/);
-  });
-
   it('prints the full report and exits 1 when the API key is malformed', async () => {
     const stdout: string[] = [];
     const fetchImpl = vi.fn(async () => {

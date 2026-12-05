@@ -41,10 +41,8 @@ export interface CiRunRow {
    */
   runId?: string;
   status: string;
-  /** Test-case page link — anchors the Test column title. */
-  dashboardUrl?: string;
-  /** This result's own page link — anchors the Result column. */
-  executionUrl?: string;
+  /** This result's own page in the Portal — anchors the Test column title. */
+  portalUrl?: string;
   error?: string;
 }
 
@@ -201,8 +199,7 @@ export function summarizeAcceptedPayload(
             ...(typeof row.resultId === 'string' ? { resultId: row.resultId } : {}),
             ...(typeof row.runId === 'string' ? { runId: row.runId } : {}),
             status: String(row.status ?? 'unknown'),
-            ...(typeof row.dashboardUrl === 'string' ? { dashboardUrl: row.dashboardUrl } : {}),
-            ...(typeof row.executionUrl === 'string' ? { executionUrl: row.executionUrl } : {}),
+            ...(typeof row.portalUrl === 'string' ? { portalUrl: row.portalUrl } : {}),
             ...(typeof errorMessage === 'string' ? { error: errorMessage } : {}),
           };
         })
@@ -286,7 +283,7 @@ function summarizeRows(rows: CiRunRow[]): CiSummary {
  * shape as the batch path, so `--gh-output` / `--summary-file` behave
  * identically for a one-test CI job. Unlike the batch envelope, a single
  * RunResponse carries `error` as a raw string (not `{ message }`) and
- * `dashboardUrl` as `string | null`; both are normalized here.
+ * `portalUrl` as `string | null`; both are normalized here.
  */
 export function summarizeSingleRun(run: {
   testId?: string;
@@ -294,8 +291,7 @@ export function summarizeSingleRun(run: {
   resultId?: string;
   runId?: string;
   status?: string;
-  dashboardUrl?: string | null;
-  executionUrl?: string | null;
+  portalUrl?: string | null;
   error?: string | null;
 }): CiSummary {
   const row: CiRunRow = {
@@ -304,8 +300,7 @@ export function summarizeSingleRun(run: {
     ...(typeof run.resultId === 'string' ? { resultId: run.resultId } : {}),
     ...(typeof run.runId === 'string' ? { runId: run.runId } : {}),
     status: String(run.status ?? 'unknown'),
-    ...(typeof run.dashboardUrl === 'string' ? { dashboardUrl: run.dashboardUrl } : {}),
-    ...(typeof run.executionUrl === 'string' ? { executionUrl: run.executionUrl } : {}),
+    ...(typeof run.portalUrl === 'string' ? { portalUrl: run.portalUrl } : {}),
     ...(typeof run.error === 'string' && run.error.length > 0 ? { error: run.error } : {}),
   };
   return summarizeRows([row]);
@@ -365,29 +360,22 @@ function inlineCode(id: string): string {
 }
 
 /**
- * The Test cell of a results table: the human label, linked to the test-case
- * page (`dashboardUrl`) when the server sent one. The label sits in link-text
- * position, so it uses the bracket-aware escaper.
+ * The Test cell of a results table: the human label, linked to the result's
+ * page in the Portal (`portalUrl`) when the server sent one. The label sits in
+ * link-text position, so it uses the bracket-aware escaper.
  */
 function testCell(row: CiRunRow): string {
   // `|| ` not `?? `: an empty / whitespace-only title must fall back to the
   // id (a blank Test cell is useless), matching JUnit's `name?.trim() || id`.
   const label = row.title?.trim() || row.testId || row.resultId || row.runId || '(unknown)';
-  return row.dashboardUrl
-    ? `[${escapeMarkdownLinkText(label)}](${escapeMarkdownUrl(row.dashboardUrl)})`
+  return row.portalUrl
+    ? `[${escapeMarkdownLinkText(label)}](${escapeMarkdownUrl(row.portalUrl)})`
     : escapeTableCell(label);
 }
 
-/**
- * The Result cell of a results table: the result id, linked to that result's
- * own page (`executionUrl`) when the server sent one. The id stays the link
- * text (not a constant word) so the column is scannable and clickable.
- */
+/** The Result cell of a results table: the result id, plain — the Test cell carries the row's link. */
 function resultCell(row: CiRunRow): string {
-  const resultId = row.resultId ?? '';
-  return row.executionUrl && resultId
-    ? `[${escapeMarkdownLinkText(resultId)}](${escapeMarkdownUrl(row.executionUrl)})`
-    : escapeTableCell(resultId);
+  return escapeTableCell(row.resultId ?? '');
 }
 
 export function formatFailureCounts(summary: CiSummary): string {
@@ -511,11 +499,9 @@ export function emitGithubOutputs(
     for (const row of summary.results) {
       if (row.status === 'passed' || row.status === 'running') continue;
       const detail = row.error !== undefined ? ` ${row.error}` : '';
-      // Prefer this run's result page over the test-case page — on a failure the
-      // result is what the reviewer wants to open. Falls back to the test-case
-      // link (when the server sent no run link), then to nothing.
-      const linkUrl = row.executionUrl ?? row.dashboardUrl;
-      const link = linkUrl !== undefined ? ` ${linkUrl}` : '';
+      // The result's page in the Portal — on a failure that is what the
+      // reviewer wants to open.
+      const link = row.portalUrl !== undefined ? ` ${row.portalUrl}` : '';
       // Escape both halves: a raw multiline run error (or a testId) must not be
       // able to smuggle a second workflow command into the Actions stream.
       const title = `TestSprite ${escapeCommandProperty(row.title?.trim() || row.testId || row.resultId || row.runId || '(unknown)')}`;

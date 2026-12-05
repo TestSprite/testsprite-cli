@@ -6,11 +6,11 @@ export type OutputMode = 'json' | 'text';
 
 /**
  * Help-text footer pointing at the global options surface so users
- * looking at any subcommand `--help` don't miss `--dry-run`, `--output`,
- * `--profile`, `--request-timeout`, `--debug`.
+ * looking at any subcommand `--help` don't miss `--output`, `--profile`,
+ * `--request-timeout`, `--debug`.
  */
 export const GLOBAL_OPTS_HINT =
-  '\nGlobal options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):' +
+  '\nGlobal options (--output, --profile, --request-timeout, --verbose, --debug):' +
   '\n  testsprite --help';
 
 export function isOutputMode(value: unknown): value is OutputMode {

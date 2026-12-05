@@ -545,7 +545,7 @@ describe('content integrity — local run outcomes', () => {
 
     for (const [name, content] of assets) {
       expect(content, name).toMatch(/owner (?:has disappeared|disappeared|disappears|is gone)/);
-      expect(content, name).toContain('--no-cancel-on-interrupt');
+      expect(content, name).not.toContain('--no-cancel-on-interrupt');
       expect(content, name).toMatch(/attempts a refund/);
       expect(content, name).toContain('refund.status');
       expect(content, name).toMatch(/does not\s+guarantee a refund/);
@@ -575,12 +575,12 @@ describe('content integrity — run links and result reads', () => {
       ['codex skill body', renderForTarget('codex', 'testsprite-verify').content],
     ] as const;
 
-  it('installed verify skills name the Dashboard line and no Execution receipt', () => {
-    // `run` prints one link per run, as a `Dashboard:` line on the run's card.
+  it('installed verify skills name the portalUrl line and no Execution receipt', () => {
+    // `run` prints one link per run, as a `portalUrl:` line on the run's card.
     // There is no `Execution:` line: a skill that names one sends the agent
     // looking for output the CLI never prints.
     for (const [name, content] of verifyAssets()) {
-      expect(content, name).toContain('`Dashboard:');
+      expect(content, name).toContain('`portalUrl:');
       expect(content, name).not.toContain('Execution:');
     }
   });
@@ -1154,7 +1154,8 @@ describe("the always-on onboard trigger strings name the project's agent", () =>
   });
 
   it('ONBOARD_CODEX_LINE names plan and apply', () => {
-    expect(ONBOARD_CODEX_LINE).toContain('testsprite plan --project <id>');
+    expect(ONBOARD_CODEX_LINE).toContain('testsprite plan "<the main user flows>"');
+    expect(ONBOARD_CODEX_LINE).not.toContain('plan --project');
     expect(ONBOARD_CODEX_LINE).toContain('testsprite apply');
   });
 });

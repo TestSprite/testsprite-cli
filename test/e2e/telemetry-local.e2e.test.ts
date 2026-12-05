@@ -25,7 +25,11 @@ const telemetryBodies: Array<Record<string, unknown>> = [];
 const requests: string[] = [];
 const controlSockets = new Set<Duplex>();
 const AUTO_CLIENT_ID = '11111111-2222-3333-4444-555555555555';
-const AUTO_URL = 'http://localhost:5173';
+/**
+ * The local environment's app. The run is refused unless something listens on
+ * its port, so it is this fixture's own server.
+ */
+let autoUrl = '';
 
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolveBody, rejectBody) => {
@@ -62,7 +66,7 @@ beforeAll(async () => {
     }
     if (req.method === 'GET' && path === '/api/cli/v1/projects/project_auto/env') {
       json({
-        environments: [{ id: 'env_auto', name: 'local-app', url: AUTO_URL, isDefault: true }],
+        environments: [{ id: 'env_auto', name: 'local-app', url: autoUrl, isDefault: true }],
       });
       return;
     }
@@ -88,7 +92,7 @@ beforeAll(async () => {
         projectRun({
           runId: 'exec_auto',
           projectId: 'project_auto',
-          targetUrl: AUTO_URL,
+          targetUrl: autoUrl,
           tunnelClientId: AUTO_CLIENT_ID,
         }),
       );
@@ -141,6 +145,7 @@ beforeAll(async () => {
   const address = server.address();
   if (address === null || typeof address === 'string') throw new Error('no server address');
   baseUrl = `http://127.0.0.1:${address.port}`;
+  autoUrl = baseUrl;
 });
 
 afterEach(() => {
@@ -232,7 +237,6 @@ describe('telemetry — local field', () => {
     const result = await runCli([
       'run',
       'test_auto',
-      '--skip-preflight',
       '--output',
       'json',
       '--endpoint-url',

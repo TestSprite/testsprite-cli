@@ -3,7 +3,7 @@ import { ciRefusalOutcome, recordBatchOutcome } from '../lib/telemetry.js';
 import type { RunConflict } from '../lib/conflict-reason.js';
 import { launchIds } from '../lib/run-render.js';
 
-import { parseLoopbackTargetUrl } from '../lib/local-target.js';
+import { parseLoopbackTargetUrl, type LocalPortProbeDeps } from '../lib/local-target.js';
 import {
   resolveEnvironmentRunTarget,
   withEnvironmentTunnel,
@@ -13,15 +13,18 @@ import {
   type ResolvedRunTarget,
   type RunTargetTest,
 } from '../lib/environment-tunnel.js';
-import { createHash, randomUUID } from 'node:crypto';
 import { Command } from 'commander';
 import {
-  emitDryRunBanner,
   makeHttpClient,
   resolveCommonOptions,
   type CommonOptions as FactoryCommonOptions,
 } from '../lib/client-factory.js';
-import { sampleJUnitReportXml } from '../lib/dry-run/samples.js';
+import {
+  previewRequest,
+  renderRunPreview,
+  type RunPreview,
+  type RunPreviewProject,
+} from '../lib/preview.js';
 import {
   assertJUnitReportOptions,
   buildJUnitReport,
@@ -42,11 +45,13 @@ import {
   RequestTimeoutError,
   isAuthCode,
   localValidationError,
+  writeOutcomeUnknown,
 } from '../lib/errors.js';
 import { emptyProjectHint, emptyProjectNextStep, type LocalHint } from '../lib/first-suite-hint.js';
+import { readRepository, runGit, type Git } from '../lib/conversation/change.js';
+import { PROJECT_OPTION_HELP, selectProject } from '../lib/conversation/context.js';
 import { globalShutdown, type ShutdownHandle } from '../lib/interrupt.js';
 import { defaultSleep, sleepUnlessInterrupted } from '../lib/poll-support.js';
-import { assertIdempotencyKey } from '../lib/validate.js';
 import {
   isStandingRateLimit,
   REQUEST_TIMEOUT_DEFAULT_MS,
@@ -65,10 +70,8 @@ import {
 import { recordTelemetryExtras, type WaitTimeoutTelemetry } from '../lib/telemetry.js';
 import {
   buildRunOutput,
-  previewRun,
   renderRunResults,
   runCounts,
-  runListingPath,
   type RunCounts,
   type RunReceipt,
   type RunResult,
@@ -87,7 +90,10 @@ import type {
 import { isProxyAgentActive } from '../lib/proxy.js';
 import type { CliProjectEnvListResponse } from './project-env.js';
 import { assertNotLocal } from '../lib/target-url.js';
-import { assertTargetUrlReachable } from '../lib/target-url-preflight.js';
+import {
+  assertTargetUrlReachable,
+  type TargetUrlPreflightDeps,
+} from '../lib/target-url-preflight.js';
 import { TunnelLostError, type TunnelClientHandle } from '../lib/tunnel-session.js';
 import { type TunnelClientOptions } from '../vendor/tunnel-client/index.js';
 import { renderTextTable, resolveTextColumns, type TextTableColumn } from '../lib/text-table.js';
@@ -176,6 +182,9 @@ export interface TestDeps {
   fetchImpl?: FetchImpl;
   stdout?: (line: string) => void;
   stderr?: (line: string) => void;
+  /** Where `test list` finds the project this folder last worked on: its repository, else the folder. */
+  cwd?: string;
+  git?: Git;
   /**
    * Injectable sleep function for the polling loop. Defaults to the
    * `defaultSleep` in `poll.ts` (`setTimeout`-based). Inject an instant
@@ -196,6 +205,10 @@ export interface TestDeps {
    * `sleep` / `fetchImpl` / `shutdown`.
    */
   createTunnelClient?: (options: TunnelClientOptions) => TunnelClientHandle;
+  /** How the check that a local environment's app is listening dials; a test injects its own. */
+  localPortProbeDeps?: LocalPortProbeDeps;
+  /** How `ci run` probes a `--target-url`; a test injects its own resolver and fetch. */
+  targetUrlProbeDeps?: Pick<TargetUrlPreflightDeps, 'dnsLookup' | 'fetchImpl'>;
 }
 
 /** The effective shutdown handle for a command invocation. */
@@ -212,7 +225,7 @@ export type TunnelDetachReason =
   'interrupt' | 'timeout' | 'request-timeout' | 'rate-limited' | 'tunnel-lost' | 'poll-error';
 
 /** What happened when we tried to stop a doomed tunnel run. */
-export type TunnelCancelOutcome = 'cancelled' | 'already-terminal' | 'failed' | 'skipped';
+export type TunnelCancelOutcome = 'cancelled' | 'already-terminal' | 'failed';
 
 export interface TunnelDetach {
   /** The result id (wire name). */
@@ -227,23 +240,6 @@ export interface TunnelDetach {
   ownerGone?: boolean;
   cancel: TunnelCancelOutcome;
   terminalStatus?: RunStatus;
-}
-
-const TUNNEL_INTERRUPT_OPT_OUT_CONSEQUENCE =
-  'Passing --no-cancel-on-interrupt keeps the run going in the cloud, and it is still billed. ' +
-  'The tunnel is closed, so steps that still need your machine will fail; the run can still ' +
-  'pass if it no longer needs to load anything from your machine.';
-
-function tunnelInterruptOptOutConsequence(
-  detach: Pick<TunnelDetach, 'cancel' | 'testId'>,
-  refs: readonly RunRef[],
-): string {
-  if (detach.cancel !== 'skipped') return TUNNEL_INTERRUPT_OPT_OUT_CONSEQUENCE;
-  const wait = waitCommand(refs);
-  return (
-    `${TUNNEL_INTERRUPT_OPT_OUT_CONSEQUENCE} Check the verdict later with ` +
-    `testsprite result list --test ${terminalSafeLine(String(detach.testId))}${wait ? ` or ${wait}` : ''}.`
-  );
 }
 
 function tunnelRerunCommand(detach: TunnelDetach): string {
@@ -288,9 +284,6 @@ export function tunnelDetachMessage(detach: TunnelDetach, interrupt?: InterruptE
       'already-terminal': `${subject} had already finished, so there was nothing to cancel.`,
       failed:
         `${subject} could NOT be cancelled from here` + (stop ? ` — stop it with: ${stop}.` : '.'),
-      skipped:
-        `${subject} cancellation was skipped because --no-cancel-on-interrupt was passed. ` +
-        'It may still be executing and billed.',
     };
     return (
       `${cause} ${outcome[cancel]}` + (wait ? `\n  Check the run before re-running: ${wait}.` : '')
@@ -301,8 +294,7 @@ export function tunnelDetachMessage(detach: TunnelDetach, interrupt?: InterruptE
       `Interrupted${interrupt ? ` by ${interrupt.signal}` : ''}. ${subject} was reaching your ` +
       `machine through a tunnel that closes with this process, so it was cancelled (exit ` +
       `${interrupt?.exitCode ?? 130}). The run may already have been billed; a cancelled run's ` +
-      `verdict is discarded. Start a new run with: ${tunnelRerunCommand(detach)}. ` +
-      tunnelInterruptOptOutConsequence(detach, [detach])
+      `verdict is discarded. Start a new run with: ${tunnelRerunCommand(detach)}.`
     );
   }
   const cause: Record<TunnelDetachReason, string> = {
@@ -323,15 +315,12 @@ export function tunnelDetachMessage(detach: TunnelDetach, interrupt?: InterruptE
       "  Cancelled it. The run may already have been billed; a cancelled run's verdict is discarded.",
     'already-terminal': '  It had already finished server-side; there was nothing to cancel.',
     failed: '  Could NOT cancel it from here' + (stop ? ` — stop it with: ${stop}` : ''),
-    skipped: '  It was not cancelled' + (stop ? ` — stop it now with: ${stop}` : ''),
   };
-  const message =
+  return (
     `${cause[reason]}. ${doom}\n` +
     `${outcome[cancel]}\n` +
-    `  Start a new run with: ${tunnelRerunCommand(detach)}.`;
-  return cancel === 'cancelled' || cancel === 'skipped'
-    ? `${message}\n  ${tunnelInterruptOptOutConsequence(detach, [detach])}`
-    : message;
+    `  Start a new run with: ${tunnelRerunCommand(detach)}.`
+  );
 }
 
 /**
@@ -356,7 +345,7 @@ export function tunnelInterruptNextAction(detach: TunnelDetach, err: InterruptEr
       `${subject} was cancelled after ${err.signal} (exit ${err.exitCode}) and its ` +
       `tunnel was closed. ` +
       "The run may already have been billed; a cancelled run's verdict is discarded. " +
-      `Start a new run with: ${rerun}. ${tunnelInterruptOptOutConsequence(detach, [detach])}`
+      `Start a new run with: ${rerun}.`
     );
   }
   if (detach.cancel === 'already-terminal') {
@@ -365,12 +354,6 @@ export function tunnelInterruptNextAction(detach: TunnelDetach, err: InterruptEr
       (detach.terminalStatus ? ` with status ${detach.terminalStatus}` : '') +
       ` when ${err.signal} interrupted the wait; its tunnel was closed. Start a new run with: ` +
       `${rerun}.`
-    );
-  }
-  if (detach.cancel === 'skipped') {
-    return (
-      `Start a new run with: ${rerun}, ${stopping}. ` +
-      tunnelInterruptOptOutConsequence(detach, [detach])
     );
   }
   return (
@@ -395,13 +378,11 @@ const TEST_TYPES: ReadonlyArray<'frontend' | 'backend'> = ['frontend', 'backend'
 
 export async function runList(opts: ListOptions, deps: TestDeps = {}): Promise<Page<CliTest>> {
   // The CLI error spec (§2) puts bad input (exit 5) ahead of authentication
-  // (exit 3), and the filter validation below keeps that order. `--project` is
+  // (exit 3), and the filter validation below keeps that order. The project is
   // the one deliberate exception: with no credentials at all, being sent to
-  // `testsprite setup` beats being told about a flag you cannot use yet, so the
-  // required project is checked only after the client is built. With a key
-  // configured, a missing `--project` still exits 5 as before.
-  const projectId = resolveProjectId(opts.projectId, deps);
-
+  // `testsprite setup` beats being told about a flag you cannot use yet, so it
+  // is resolved only after the client is built. With a key configured, a
+  // command with no project still exits 5 as before.
   const paginationFlags: PaginationFlags = validatePaginationFlags({
     pageSize: opts.pageSize,
     startingToken: opts.startingToken,
@@ -413,7 +394,15 @@ export async function runList(opts: ListOptions, deps: TestDeps = {}): Promise<P
     resolveTextColumns(opts.columns, TEST_LIST_COLUMNS);
   }
   const client = makeClient(opts, deps);
-  requireProjectId(projectId);
+  const cwd = deps.cwd ?? process.cwd();
+  const projectId = await selectProject(opts.projectId, {
+    env: deps.env,
+    root: () => readRepository(cwd, deps.git ?? runGit)?.root ?? cwd,
+    output: opts.output,
+    stderr: terminalSafeWriter(deps.stderr),
+    name: async id =>
+      (await client.get<{ name: string }>(`/projects/${encodeURIComponent(id)}`)).name,
+  });
   // Match P2's "explicit pageSize ⇒ single-page" convention so an
   // operator can grab one slice + cursor without auto-paging through a
   // huge project.
@@ -480,18 +469,6 @@ export interface CliPlanStep {
   selector?: string;
   inputValue?: string;
   structured?: boolean;
-}
-
-/**
- * Append `suffix` to an idempotency key within 256 chars. A base that does not
- * fit is cut and tagged with a digest of the whole key, so two long keys that
- * differ only in their tail still get different request keys.
- */
-function suffixedIdempotencyKey(base: string, suffix: string): string {
-  const room = 256 - suffix.length;
-  if (base.length <= room) return `${base}${suffix}`;
-  const digest = createHash('sha256').update(base).digest('hex').slice(0, 16);
-  return `${base.slice(0, room - digest.length - 1)}~${digest}${suffix}`;
 }
 
 /**
@@ -657,13 +634,12 @@ const DEFAULT_LOCAL_RUN_TIMEOUT_SECONDS = 1200;
 const MAX_RUN_TIMEOUT_SECONDS = 3600;
 
 interface RunTestRunOptions extends CommonOptions {
+  dryRun?: boolean;
   knownTest?: RunTargetTest;
   noWait?: boolean;
   testId: string;
   /** BE only: run just the named test without expanding the producer/teardown closure. */
   skipDependencies?: boolean;
-  /** Skip a local environment's port check before its tunnel opens (zero network calls). */
-  skipPreflight?: boolean;
   wait: boolean;
   timeoutSeconds: number;
   /**
@@ -673,7 +649,6 @@ interface RunTestRunOptions extends CommonOptions {
    * wiring sets this to `cmdOpts.timeout === undefined`.
    */
   timeoutIsDefault?: boolean;
-  idempotencyKey?: string;
   /**
    * --gh-output: force the GitHub-native output layer (::error:: annotations +
    * job-summary table) even off-Actions. On the single-test `--wait` path the
@@ -689,14 +664,6 @@ interface RunTestRunOptions extends CommonOptions {
    * and this run neither owns nor deletes that binding.
    */
   tunnelClientId?: string;
-  /**
-   * `--cancel-on-interrupt` / `--no-cancel-on-interrupt`. Default ON, and
-   * scoped to tunnel runs only. A tunnel run whose tunnel is closing is
-   * already doomed, so cancelling stops the billing instead of paying for a
-   * guaranteed failure — which is exactly why this was correctly shelved for
-   * ordinary runs, where detaching leaves a run that can still pass.
-   */
-  cancelOnInterrupt?: boolean;
   /**
    * `--env <name>` — the project environment this run uses: its address,
    * credentials, auto-auth and OTP settings. Absent → the project's default
@@ -718,7 +685,7 @@ function normalizeEnvironmentName(raw: string | undefined): string | undefined {
   if (name.length === 0) {
     throw localValidationError(
       'env',
-      'must be a non-empty environment name (list them with: testsprite project env list <project-id>); omit --env to use the default environment',
+      'must be a non-empty environment name (list them with: testsprite project env list --project <project-id>); omit --env to use the default environment',
     );
   }
   return name;
@@ -839,15 +806,6 @@ export async function runTestWait(opts: RunTestWaitOptions, deps: TestDeps = {})
   const out = makeOutput(opts.output, deps);
   const stderr = terminalSafeWriter(deps.stderr);
   const runIds = [...new Set(opts.runIds)];
-  if (opts.dryRun) {
-    emitDryRunBanner(stderr);
-    const requests = runIds.map(runId => ({ method: 'GET' as const, path: runListingPath(runId) }));
-    const preview = previewRun(requests, true);
-    out.print(preview, () =>
-      requests.map(request => `${request.method} ${request.path}`).join('\n'),
-    );
-    return { ...preview, summary: preview.summary! };
-  }
   const client = makeClient(
     { ...opts, requestTimeoutMs: resolveWaitRequestTimeoutMs({ ...opts, wait: true }) },
     deps,
@@ -983,7 +941,6 @@ export async function runTestCancel(
   const stderr = terminalSafeWriter(deps.stderr);
   const out = makeOutput(opts.output, deps);
   const client = makeClient(opts, deps);
-  if (opts.dryRun) emitDryRunBanner(stderr);
   const runIds = [...new Set(opts.runIds)];
   const runs: CancelRunResponse[] = [];
   const summary: CliCancelSummary = {
@@ -1137,8 +1094,13 @@ export function createTestCancelCommand(deps: TestDeps): Command {
 // ---------------------------------------------------------------------------
 
 export interface RunTestRunAllOptions extends CommonOptions {
+  /**
+   * Report what the launch would start and start nothing: the selection and
+   * the environment are resolved as for a real run, then the server is asked
+   * what it would seed. No tunnel, no run, no charge, no files.
+   */
+  dryRun?: boolean;
   environmentResolutionComplete?: boolean;
-  cancelOnInterrupt?: boolean;
   timeoutIsDefault?: boolean;
   noWait?: boolean;
   concurrencyIsDefault?: boolean;
@@ -1160,8 +1122,6 @@ export interface RunTestRunAllOptions extends CommonOptions {
     /** `--no-execution-report`: never read the report; the job summary is the local table. */
     executionReport?: boolean;
   };
-  /** Caller-supplied idempotency token; auto-minted if absent. */
-  idempotencyKey?: string;
   /** --report junit: write a JUnit XML sidecar after batch --wait completes. */
   report?: JUnitReportFormat;
   /** --report-file: destination path for the JUnit XML artifact. */
@@ -1195,8 +1155,6 @@ export interface RunTestRunAllOptions extends CommonOptions {
   previewName?: string;
   /** `ci run` in GitHub Actions: where the run came from, for the Portal's PR link. */
   githubTrigger?: CiGithubTrigger;
-  /** Skip the pre-charge target URL reachability probe. */
-  skipPreflight?: boolean;
   /** See `RunTestRunOptions.skipDependencies`; sent on every dispatch leg. */
   skipDependencies?: boolean;
   /**
@@ -1491,15 +1449,22 @@ async function finishZeroDispatchBatch(params: {
   );
 }
 
-function refuseCiLoopbackTarget(deps: TestDeps, validationError?: unknown): never {
-  recordTelemetryExtras({ ciRunOutcome: 'refused_loopback' });
-  emitCiStepOutputs(
-    { total: 0, passed: 0, failed: 0, skipped: 0, timedOut: 0, results: [] },
-    {
-      env: deps.env ?? process.env,
-      stderr: terminalSafeWriter(deps.stderr),
-    },
-  );
+/** A `ci run` refused for a local address still writes its step outputs, as zeros; a preview writes none. */
+function refuseCiLoopbackTarget(
+  deps: TestDeps,
+  opts: { dryRun?: boolean },
+  validationError?: unknown,
+): never {
+  if (!opts.dryRun) {
+    recordTelemetryExtras({ ciRunOutcome: 'refused_loopback' });
+    emitCiStepOutputs(
+      { total: 0, passed: 0, failed: 0, skipped: 0, timedOut: 0, results: [] },
+      {
+        env: deps.env ?? process.env,
+        stderr: terminalSafeWriter(deps.stderr),
+      },
+    );
+  }
   if (validationError !== undefined) throw validationError;
   throw localValidationError(
     'target-url',
@@ -1524,6 +1489,25 @@ export interface ProjectLaunchOutput {
   summary?: RunCounts;
 }
 
+/** The runs holding every requested test, when that is why the server refused a run. */
+function heldByAnotherRun(
+  err: unknown,
+): Array<{ testId: string; runId: string; resultId: string }> | undefined {
+  if (
+    !(err instanceof ApiError) ||
+    err.code !== 'CONFLICT' ||
+    err.details.reason !== 'run_in_flight' ||
+    !Array.isArray(err.details.conflicts)
+  )
+    return undefined;
+  const held = (err.details.conflicts as RunConflict[]).flatMap(row =>
+    row && row.testId && row.currentRunId && row.currentResultId
+      ? [{ testId: row.testId, runId: row.currentRunId, resultId: row.currentResultId }]
+      : [],
+  );
+  return held.length ? held : undefined;
+}
+
 /** Launch once per project; the server owns membership expansion and pacing. */
 export async function runTestRunAll(
   opts: RunTestRunAllOptions & {
@@ -1533,7 +1517,6 @@ export async function runTestRunAll(
   },
   deps: TestDeps = {},
 ): Promise<ProjectLaunchOutput> {
-  assertIdempotencyKey(opts.idempotencyKey);
   if (!opts.ci) assertRunArtifactPaths(opts);
   if (opts.wait || opts.report === undefined)
     assertJUnitReportOptions({ ...opts, batchPath: true });
@@ -1548,7 +1531,7 @@ export async function runTestRunAll(
         hintContext: 'runtime',
       });
   } catch (err) {
-    refuseCiLoopbackTarget(deps, err);
+    refuseCiLoopbackTarget(deps, opts, err);
   }
   if (!opts.wait && !opts.targetUrl && (opts.ghOutput || opts.summaryFile))
     throw localValidationError('wait', '--gh-output and --summary-file require --wait');
@@ -1560,34 +1543,33 @@ export async function runTestRunAll(
     opts.maxConcurrency > 100
   )
     throw localValidationError('max-concurrency', 'must be an integer between 1 and 100');
-  if (opts.targetUrl && parseLoopbackTargetUrl(opts.targetUrl)) refuseCiLoopbackTarget(deps);
-  const client = makeClient(
-    { ...opts, requestTimeoutMs: resolveWaitRequestTimeoutMs(opts) },
-    opts.dryRun ? { ...deps, fetchImpl: undefined } : deps,
-  );
-  let discoveryClient = client;
-  if (opts.dryRun) {
-    try {
-      discoveryClient = makeClient({ ...opts, dryRun: false }, deps);
-    } catch (err) {
-      if (!(err instanceof ApiError) || !isAuthCode(err.code)) throw err;
-    }
-  }
+  if (opts.targetUrl && parseLoopbackTargetUrl(opts.targetUrl)) refuseCiLoopbackTarget(deps, opts);
+  const client = makeClient({ ...opts, requestTimeoutMs: resolveWaitRequestTimeoutMs(opts) }, deps);
   let ids = opts.testIds ? [...new Set(opts.testIds)] : undefined;
   const projects = new Map<string, string[] | undefined>();
   let projectIdByTestId = opts.projectIdByTestId;
   const skippedSelection: NonNullable<ProjectLaunchOutput['skipped']> = [];
   const knownTests = new Map(opts.knownTests);
   opts = { ...opts, knownTests };
+  // A preview that resolves to no test says so and exits as the run would;
+  // the artifacts of an empty run belong to a run.
+  const previewNothing = (reason: string): ProjectLaunchOutput => {
+    const preview: RunPreview = {
+      dryRun: true,
+      projects: [],
+      ...(skippedSelection.length ? { skipped: skippedSelection } : {}),
+      credits: 0,
+    };
+    makeOutput(opts.output, deps).print(preview, () => `${renderRunPreview(preview)}\n(${reason})`);
+    if (!opts.allowEmpty)
+      throw new CLIError(
+        `Nothing would start: ${reason}. Pass --allow-empty to exit 0 intentionally.`,
+        5,
+      );
+    return { runs: [] };
+  };
   if (ids?.length) {
-    projectIdByTestId ??= opts.dryRun
-      ? new Map(
-          ids.map(id => [
-            id,
-            opts.knownTests?.get(id)?.projectId ?? opts.projectId ?? '<project-id>',
-          ]),
-        )
-      : await resolveTestProjects(client, ids, knownTests);
+    projectIdByTestId ??= await resolveTestProjects(client, ids, knownTests);
     for (const id of ids) {
       const projectId = projectIdByTestId.get(id);
       if (!projectId)
@@ -1600,7 +1582,7 @@ export async function runTestRunAll(
     const projectId = resolveProjectId(opts.projectId, deps);
     requireProjectId(projectId);
     opts = { ...opts, projectId };
-    if (!opts.dryRun && opts.nameFilter) {
+    if (opts.nameFilter) {
       const tests = await resolveAllProjectTests({
         client,
         projectId,
@@ -1610,6 +1592,7 @@ export async function runTestRunAll(
       for (const test of tests)
         knownTests.set(test.id, { type: test.type, projectId: test.projectId ?? projectId });
       ids = tests.map(test => test.id);
+      if (ids.length === 0 && opts.dryRun) return previewNothing('no tests match --filter');
       if (ids.length === 0 && opts.ci) {
         const summary: CiSummary = {
           total: 0,
@@ -1668,7 +1651,7 @@ export async function runTestRunAll(
       );
   }
   const backendProjects = new Set<string>();
-  if (opts.targetUrl && !opts.previewName && !opts.dryRun) {
+  if (opts.targetUrl && !opts.previewName) {
     for (const [projectId, selection] of projects) {
       let type: string | undefined =
         selection?.length &&
@@ -1702,10 +1685,9 @@ export async function runTestRunAll(
       const target =
         opts.resolvedTarget ??
         (await resolveEnvironmentRunTarget({
-          client: discoveryClient,
+          client,
           projectId,
-          dryRun: opts.dryRun,
-          testId: opts.dryRun ? undefined : firstId,
+          testId: firstId,
           knownTest: firstId ? opts.knownTests?.get(firstId) : undefined,
           skipTestLookup: !firstId,
           environment,
@@ -1714,7 +1696,8 @@ export async function runTestRunAll(
           noWait: opts.noWait,
           cache: deps.environmentCache,
           verbose: opts.verbose || opts.debug,
-          stderr: opts.ci ? () => {} : line => notes.push(line),
+          // A preview reports the tunnel itself, as "would open".
+          stderr: opts.ci || opts.dryRun ? () => {} : line => notes.push(line),
         }));
       if (target) {
         targets.set(projectId, target);
@@ -1722,13 +1705,14 @@ export async function runTestRunAll(
       } else for (const line of notes) stderr(line);
     }
   }
-  if (targets.size && opts.ci) refuseCiLoopbackTarget(deps);
+  if (targets.size && opts.ci) refuseCiLoopbackTarget(deps, opts);
   for (const [projectId] of targets) {
     let selection = projects.get(projectId);
-    if (!selection && !opts.dryRun) {
+    if (!selection) {
       const tests = await resolveAllProjectTests({ client, projectId, stderr });
       for (const test of tests)
         knownTests.set(test.id, { type: test.type, projectId: test.projectId ?? projectId });
+      if (tests.length === 0 && opts.dryRun) return previewNothing('project has no tests');
       if (tests.length === 0) {
         // Nothing to run: say where a first set comes from, through the tunnel,
         // rather than send a run that the server refuses for want of one.
@@ -1797,17 +1781,16 @@ export async function runTestRunAll(
     if (!opts.dryRun)
       await assertTargetUrlReachable(
         opts.targetUrl,
-        opts,
-        { fetchImpl: deps.fetchImpl, proxyActive: isProxyAgentActive() },
+        {
+          fetchImpl: deps.fetchImpl,
+          proxyActive: isProxyAgentActive(),
+          ...deps.targetUrlProbeDeps,
+        },
         stderr,
       );
   }
-  const idempotencyKey = opts.idempotencyKey ?? randomUUID();
-  const bodyFor = (
-    projectId: string,
-    selection: string[] | undefined,
-    tunnel?: EnvironmentTunnelContext,
-  ): ProjectRunRequest => {
+  // What a run request and its preview both say: which tests, where.
+  const selectionFor = (projectId: string, selection: string[] | undefined) => {
     const target = targets.get(projectId);
     const ignoresBackendOverride =
       backendProjects.has(projectId) ||
@@ -1819,47 +1802,70 @@ export async function runTestRunAll(
       ...(selection ? { testIds: selection } : {}),
       ...(environment !== undefined ? { environment } : {}),
       ...(targetUrl ? { targetUrl } : {}),
-      ...(target && tunnel ? { tunnelClientId: tunnel.clientId } : {}),
       ...(opts.skipDependencies ? { skipDependencies: true } : {}),
-      maxConcurrency: target
-        ? (tunnel?.maxConcurrency ?? tunnelRunConcurrency(opts))
-        : opts.maxConcurrency,
       ...(opts.admission ? { admission: opts.admission } : {}),
       ...(opts.previewName ? { previewName: opts.previewName } : {}),
-      ...(opts.githubTrigger ? { githubTrigger: opts.githubTrigger } : {}),
     };
   };
   if (opts.dryRun) {
-    // The preview is built here, not fetched: with credentials the environment
-    // preflight above went through a live client, so no dry-run response has
-    // fired the banner. Emit it after all validation (no-op if already shown).
-    emitDryRunBanner(stderr);
-    const requests: Parameters<typeof previewRun>[0] = [];
+    if (targets.size) tunnelRunConcurrency(opts);
+    const entries: RunPreview['projects'] = [];
     for (const [projectId, selection] of projects) {
-      if (opts.nameFilter)
-        requests.push({
-          method: 'GET',
-          path: `/api/cli/v1/tests?projectId=${encodeURIComponent(projectId)}`,
+      const tunnel = targets.has(projectId);
+      try {
+        const project = await previewRequest(opts.ci ? 'ci run' : 'run', () =>
+          client.post<RunPreviewProject>(
+            `/projects/${encodeURIComponent(projectId)}/runs/dry-run`,
+            {
+              body: { ...selectionFor(projectId, selection), ...(tunnel ? { tunnel: true } : {}) },
+              // A 409 is the answer (the tests are in another run), not a transient.
+              retryOnConflict: false,
+            },
+          ),
+        );
+        entries.push({ ...project, tunnel });
+      } catch (err) {
+        // Every requested test is in another run: a run that waits joins that
+        // run when it is in the same environment, so its preview names it; one
+        // that does not wait is refused.
+        const held = wait ? heldByAnotherRun(err) : undefined;
+        if (!held) throw err;
+        entries.push({
+          projectId,
+          testIds: held.map(row => row.testId),
+          refused: {
+            reason: 'run_in_flight',
+            message:
+              'every requested test is in another run, which this run would wait for if it is in the same environment',
+          },
+          held,
         });
-      requests.push({
-        method: 'POST',
-        path: `/api/cli/v1/projects/${encodeURIComponent(projectId)}/runs`,
-        body: bodyFor(projectId, opts.nameFilter ? ['<matching-test-id>'] : selection),
-        idempotencyKey,
-      });
+      }
     }
-    const preview = {
-      ...previewRun(requests, wait, wait),
-      ...(opts.nameFilter ? { filter: opts.nameFilter } : {}),
+    const preview: RunPreview = {
+      dryRun: true,
+      projects: entries,
+      ...(skippedSelection.length ? { skipped: skippedSelection } : {}),
+      credits: entries.reduce((sum, entry) => sum + ('credits' in entry ? entry.credits : 0), 0),
     };
-    makeOutput(opts.output, deps).print(preview);
-    if (!opts.ci && opts.report === 'junit' && opts.reportFile)
-      await writeJUnitReportFile(
-        opts.reportFile,
-        sampleJUnitReportXml(opts.projectId, opts.reportSuiteName),
-      );
-    return preview;
+    makeOutput(opts.output, deps).print(preview, () => renderRunPreview(preview));
+    return { runs: [] };
   }
+  const bodyFor = (
+    projectId: string,
+    selection: string[] | undefined,
+    tunnel?: EnvironmentTunnelContext,
+  ): ProjectRunRequest => {
+    const target = targets.get(projectId);
+    return {
+      ...selectionFor(projectId, selection),
+      ...(target && tunnel ? { tunnelClientId: tunnel.clientId } : {}),
+      maxConcurrency: target
+        ? (tunnel?.maxConcurrency ?? tunnelRunConcurrency(opts))
+        : opts.maxConcurrency,
+      ...(opts.githubTrigger ? { githubTrigger: opts.githubTrigger } : {}),
+    };
+  };
   const execute = async (tunnel?: EnvironmentTunnelContext): Promise<ProjectLaunchOutput> => {
     const runs: ProjectRunResponse[] = [];
     const scopes = new Map<string, string[] | undefined>();
@@ -1868,7 +1874,7 @@ export async function runTestRunAll(
     const mismatches = new WeakSet<ApiError>();
     const outcomes = new Map<string, RunWaitOutcome>();
     const pendingProjects = new Set(projects.keys());
-    const unconfirmedProjects: Array<{ projectId: string; idempotencyKey: string }> = [];
+    const unconfirmedProjects: Array<{ projectId: string }> = [];
     const activeClient = tunnel?.client ?? client;
     const deadline = tunnel?.deadlineMs ?? Date.now() + opts.timeoutSeconds * 1000;
     let failure: unknown;
@@ -1934,8 +1940,6 @@ export async function runTestRunAll(
     };
     const disarm = shutdown.arm();
     try {
-      if (opts.verbose || opts.debug || opts.output === 'json')
-        stderr(`idempotency-key: ${idempotencyKey}`);
       for (const [projectId, selection] of projects) {
         shutdown.signal.throwIfAborted();
         const body = bodyFor(projectId, selection, tunnel);
@@ -1943,21 +1947,19 @@ export async function runTestRunAll(
           stderr(
             "[advisory] --target-url is not applied to a backend project outside a pull request; its tests use the selected environment's URL. In a pull request, ci run --env <name> --target-url <url> clones that environment at the preview.",
           );
-        const key =
-          projects.size === 1 ? idempotencyKey : suffixedIdempotencyKey(idempotencyKey, projectId);
         let launched: ProjectRunResponse;
         try {
-          const response = await activeClient.triggerProjectRun(projectId, body, {
-            idempotencyKey: key,
-          });
+          const response = await activeClient.triggerProjectRun(projectId, body);
           launched = response.body;
           if (opts.verbose || opts.debug) stderr(`requestId: ${response.requestId}`);
         } catch (err) {
-          if (!(err instanceof ApiError) || err.httpStatus === undefined || err.httpStatus >= 500) {
+          // The launch is sent once. With no answer, a server fault or an
+          // unreadable receipt, the server may have started the run all the same.
+          if (writeOutcomeUnknown(err)) {
             pendingProjects.delete(projectId);
-            unconfirmedProjects.push({ projectId, idempotencyKey: key });
+            unconfirmedProjects.push({ projectId });
             stderr(
-              `Project ${terminalSafeLine(projectId)} may have started, but no launch receipt was received. Inspect its runs before retrying. For the same command, reuse this --idempotency-key value: ${idempotencyKey}`,
+              `Project ${terminalSafeLine(projectId)} may have started, but no launch receipt was received. Inspect its runs before retrying.`,
             );
           }
           const conflicts =
@@ -2152,9 +2154,7 @@ export async function runTestRunAll(
               ? 'already-terminal'
               : tunnel.cancellation(launched.runId) === 'cancelled'
                 ? 'cancelled'
-                : opts.cancelOnInterrupt === false
-                  ? 'skipped'
-                  : 'failed',
+                : 'failed',
         };
         const message = tunnelDetachMessage(
           detach,
@@ -2255,9 +2255,7 @@ export async function runTestRunAll(
         ...launchOutput,
         ...(opts.ci && wait ? { summary } : {}),
         ...(pendingProjects.size ? { notRunProjects: [...pendingProjects] } : {}),
-        ...(unconfirmedProjects.length
-          ? { unconfirmedProjects, retryIdempotencyKey: idempotencyKey }
-          : {}),
+        ...(unconfirmedProjects.length ? { unconfirmedProjects } : {}),
       },
       () => renderRunResults(payload.runs, payload.results, wait ? summary : undefined),
     );
@@ -2330,6 +2328,7 @@ export async function runTestRunAll(
 }
 
 interface RunTestRunLocalBatchOptions extends CommonOptions {
+  dryRun?: boolean;
   wait?: boolean;
   noWait?: boolean;
   concurrencyIsDefault?: boolean;
@@ -2338,16 +2337,13 @@ interface RunTestRunLocalBatchOptions extends CommonOptions {
   all: boolean;
   projectId?: string;
   nameFilter?: string;
-  skipPreflight: boolean;
   tunnelClientId?: string;
-  cancelOnInterrupt: boolean;
   timeoutSeconds: number;
   /**
    * Per-execution server dispatch cap, including executions using a tunnel.
    * The client groups by project and never divides this into pacing shares.
    */
   maxConcurrency: number;
-  idempotencyKey?: string;
   report?: JUnitReportFormat;
   reportFile?: string;
   reportSuiteName?: string;
@@ -2397,22 +2393,20 @@ export async function runTestRunLocalBatch(
   );
 }
 
-const SKIP_PREFLIGHT_HELP =
-  "skip the check that a local environment's app is listening before its tunnel opens";
-
 export function createTestCommand(deps: TestDeps = {}): Command {
   const test = new Command('test').description('List and inspect tests');
 
   test
     .command('list')
     .description('List tests in a project')
-    // Intentionally NOT `.requiredOption` — Commander's missing-required-option
-    // path throws a plain Error and `index.ts` maps it to exit 1, which would
-    // bypass the typed `VALIDATION_ERROR` (exit 5) envelope contract from
-    // the CLI error spec §2 ("missing required field"). `requireProjectId`
-    // below raises `ApiError(VALIDATION_ERROR)` so JSON consumers can read
-    // `error.code` and the exit code matches the catalog.
-    .option('--project <id>', 'project id (required unless TESTSPRITE_PROJECT_ID is set)')
+    // Intentionally NOT `.requiredOption` — the project may also come from
+    // `TESTSPRITE_PROJECT_ID` or the folder, and Commander's missing-required-
+    // option path throws a plain Error that `index.ts` maps to exit 1, which
+    // would bypass the typed `VALIDATION_ERROR` (exit 5) envelope contract from
+    // the CLI error spec §2 ("missing required field"). `selectProject` raises
+    // that error so JSON consumers can read `error.code` and the exit code
+    // matches the catalog.
+    .option('--project <id>', PROJECT_OPTION_HELP)
     .option('--type <type>', 'filter by test type (frontend|backend)')
     .option(
       '--page-size <n>',
@@ -2485,7 +2479,8 @@ export function createRunCommand(deps: TestDeps = {}): Command {
         '     With a local environment, the tunnel closed with this command\n' +
         '     and run wait cannot reopen it: follow the printed next step. If its\n' +
         '     cancellation was skipped, the run can still finish, but steps that need\n' +
-        '     your machine can fail. Otherwise retry the command\n' +
+        '     your machine can fail. Otherwise the launch may have started: check\n' +
+        "     the project's runs before you run this again\n" +
         ' 11  rate limited — honor Retry-After\n' +
         ' 12  insufficient credits (non-retriable; top up)\n' +
         ' 13  feature gated / workspace paused\n' +
@@ -2494,25 +2489,23 @@ export function createRunCommand(deps: TestDeps = {}): Command {
         '\nOn failure/blocked/cancelled, read the result: testsprite result get <result-id>\n' +
         '(add --out <dir> to download its evidence). <run-id> is the execution, printed as runId;\n' +
         "<result-id> is one test's part of it, printed as resultId.\n" +
-        '\nCtrl-C during an ordinary --wait detaches; an owned tunnel cancels unfinished runs by default.\n' +
+        '\nCtrl-C during an ordinary --wait detaches; an owned tunnel cancels unfinished runs.\n' +
         'Stop a detached run with: testsprite run cancel <run-id>\n' +
         'Dev servers can take a minute per page through a tunnel; prefer a built server (npm run build, then start).',
     )
-    .option('--skip-preflight', SKIP_PREFLIGHT_HELP, false)
+    .option(
+      '--dry-run',
+      'Report what the run would start (tests, with the dependencies the server adds; blocked and held tests; environment and target URL; whether a tunnel opens; estimated credits) and start nothing: no run, no charge, no tunnel, no files written',
+    )
     .option(
       '--tunnel-client <id>',
       'for a local environment, attach to a tunnel already running under `testsprite tunnel start` ' +
         '(use the id it prints) instead of opening one; that process keeps the tunnel open afterwards.',
     )
     .option(
-      '--no-cancel-on-interrupt',
-      'with a tunnel, do not auto-cancel runs when an owned tunnel closes or a ' +
-        "borrowed tunnel's owner disappears",
-    )
-    .option(
       '--env <name>',
       'run against the named project environment — its credentials, auto-auth and OTP settings ' +
-        '(see `testsprite project env list <project-id>`); a loopback one opens a tunnel. ' +
+        '(see `testsprite project env list --project <project-id>`); a loopback one opens a tunnel. ' +
         "Default: the project's default environment. Also applies to whole-project runs.",
     )
     .option('--wait', 'poll until terminal status or --timeout elapses', false)
@@ -2520,10 +2513,6 @@ export function createRunCommand(deps: TestDeps = {}): Command {
     .option(
       '--timeout <s>',
       'with --wait, one shared deadline for all executions (1–3600 seconds; default 600, or 1200 through a tunnel)',
-    )
-    .option(
-      '--idempotency-key <key>',
-      'opaque key for safe retries (1–256 chars); unchanged for one project, with stable project-specific suffixes for several projects',
     )
     .option(
       '--project <id>',
@@ -2621,13 +2610,7 @@ export function createRunCommand(deps: TestDeps = {}): Command {
         );
       }
       if (explicitList) {
-        for (const name of [
-          'env',
-          'tunnelClient',
-          'cancelOnInterrupt',
-          'skipDependencies',
-          'filter',
-        ]) {
+        for (const name of ['env', 'tunnelClient', 'skipDependencies', 'filter']) {
           if (command.getOptionValueSource(name) === 'cli') {
             const flag = command.options.find(option => option.attributeName() === name)!.long!;
             throw localValidationError(
@@ -2662,14 +2645,11 @@ export function createRunCommand(deps: TestDeps = {}): Command {
       // invocation must never reach a run row, a credit spend, or a minted
       // tunnel credential.
       const effectiveWait = cmdOpts.wait === true;
-      const canAutoWait =
-        !resolveCommonOptions(command, deps.env).dryRun &&
-        !(command.getOptionValueSource('wait') === 'cli' && cmdOpts.wait === false);
+      const canAutoWait = !(
+        command.getOptionValueSource('wait') === 'cli' && cmdOpts.wait === false
+      );
       if (command.getOptionValueSource('wait') === 'cli' && cmdOpts.wait === false) {
-        assertNoTunnelOptions({
-          tunnelClientId: cmdOpts.tunnelClient,
-          cancelOnInterrupt: cmdOpts.cancelOnInterrupt,
-        });
+        assertNoTunnelOptions({ tunnelClientId: cmdOpts.tunnelClient });
       }
       const maxConcurrency =
         cmdOpts.maxConcurrency === undefined
@@ -2714,18 +2694,17 @@ export function createRunCommand(deps: TestDeps = {}): Command {
         await runTestRunAll(
           {
             ...resolveCommonOptions(command, deps.env),
+            dryRun: cmdOpts.dryRun === true,
             projectId,
             nameFilter,
             wait: effectiveWait,
             noWait: command.getOptionValueSource('wait') === 'cli' && cmdOpts.wait === false,
             concurrencyIsDefault: cmdOpts.maxConcurrency === undefined,
             timeoutIsDefault: cmdOpts.timeout === undefined,
-            cancelOnInterrupt: cmdOpts.cancelOnInterrupt !== false,
             timeoutSeconds: parseTimeoutFlag(cmdOpts.timeout, 'timeout'),
             maxConcurrency:
               parseNumericFlag(cmdOpts.maxConcurrency, 'max-concurrency') ??
               DEFAULT_BATCH_RUN_CONCURRENCY,
-            idempotencyKey: cmdOpts.idempotencyKey,
             report,
             reportFile: cmdOpts.reportFile,
             reportSuiteName: cmdOpts.reportSuiteName,
@@ -2733,7 +2712,6 @@ export function createRunCommand(deps: TestDeps = {}): Command {
             summaryFile: cmdOpts.summaryFile,
             allowEmpty: cmdOpts.allowEmpty === true,
             environment: cmdOpts.env,
-            skipPreflight: cmdOpts.skipPreflight === true,
             ...(cmdOpts.skipDependencies === true ? { skipDependencies: true } : {}),
           },
           deps,
@@ -2741,7 +2719,10 @@ export function createRunCommand(deps: TestDeps = {}): Command {
         return;
       }
 
-      const commonOpts = resolveCommonOptions(command, deps.env);
+      const commonOpts = {
+        ...resolveCommonOptions(command, deps.env),
+        dryRun: cmdOpts.dryRun === true,
+      };
 
       if (isAll || testIds.length > 1) {
         await runTestRunLocalBatch(
@@ -2755,15 +2736,12 @@ export function createRunCommand(deps: TestDeps = {}): Command {
             noWait: command.getOptionValueSource('wait') === 'cli' && cmdOpts.wait === false,
             concurrencyIsDefault: cmdOpts.maxConcurrency === undefined,
             timeoutIsDefault: cmdOpts.timeout === undefined,
-            skipPreflight: cmdOpts.skipPreflight === true,
             tunnelClientId: cmdOpts.tunnelClient,
-            cancelOnInterrupt: cmdOpts.cancelOnInterrupt !== false,
             timeoutSeconds:
               cmdOpts.timeout === undefined
                 ? DEFAULT_LOCAL_RUN_TIMEOUT_SECONDS
                 : parseTimeoutFlag(cmdOpts.timeout, 'timeout'),
             maxConcurrency,
-            idempotencyKey: cmdOpts.idempotencyKey,
             report,
             reportFile: cmdOpts.reportFile,
             reportSuiteName: cmdOpts.reportSuiteName,
@@ -2783,15 +2761,12 @@ export function createRunCommand(deps: TestDeps = {}): Command {
         {
           ...commonOpts,
           testId: testIds[0]!,
-          skipPreflight: cmdOpts.skipPreflight === true,
           ...(cmdOpts.tunnelClient !== undefined ? { tunnelClientId: cmdOpts.tunnelClient } : {}),
-          cancelOnInterrupt: cmdOpts.cancelOnInterrupt !== false,
           wait: effectiveWait,
           noWait: command.getOptionValueSource('wait') === 'cli' && cmdOpts.wait === false,
           timeoutSeconds: parseTimeoutFlag(cmdOpts.timeout, 'timeout'),
           // B2(c): tell runTestRun whether --timeout was explicitly provided.
           timeoutIsDefault: cmdOpts.timeout === undefined,
-          idempotencyKey: cmdOpts.idempotencyKey,
           ghOutput: cmdOpts.ghOutput === true,
           summaryFile: cmdOpts.summaryFile,
           environment: cmdOpts.env,
@@ -2861,10 +2836,9 @@ export function createRunWaitCommand(deps: TestDeps = {}): Command {
 }
 
 interface RunFlagOpts {
-  skipPreflight?: boolean;
+  dryRun?: boolean;
   wait?: boolean;
   timeout?: string;
-  idempotencyKey?: string;
   /** M4 piece-2: batch fresh run flags. */
   project?: string;
   testlist?: string;
@@ -2880,8 +2854,6 @@ interface RunFlagOpts {
   allowEmpty?: boolean;
   /** `--tunnel-client <id>`: a tunnel `testsprite tunnel start` holds open. */
   tunnelClient?: string;
-  /** Commander's `--no-` negation: `true` unless `--no-cancel-on-interrupt` was passed. */
-  cancelOnInterrupt?: boolean;
   /** `--env <name>` — the project environment to run against. */
   env?: string;
   /** `--skip-dependencies`: BE only, run just the named tests. */
@@ -2909,6 +2881,12 @@ interface ListFlagOpts {
   header?: boolean;
 }
 
+/**
+ * The project of a whole-project `run`: `--project`, else `TESTSPRITE_PROJECT_ID`.
+ * Never the folder's project: `run --project` selects a suite launch, not a
+ * project, so a bare `run` in a folder must not start one by accident. Every
+ * other command takes its project through `selectProject`.
+ */
 function resolveProjectId(projectId: string | undefined, deps: TestDeps): string | undefined {
   const explicit = projectId?.trim();
   if (explicit && explicit.length > 0) return explicit;

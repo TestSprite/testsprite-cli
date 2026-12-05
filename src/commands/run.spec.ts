@@ -2,14 +2,12 @@ import { Command } from 'commander';
 import { describe, expect, it, vi } from 'vitest';
 import { projectHarness, projectRun, runListing } from '../../test/helpers/project-run.js';
 import { resultLine } from '../../test/helpers/result-list.js';
-import { DRY_RUN_BANNER, resetDryRunBannerForTesting } from '../lib/client-factory.js';
 import { createRunCommand, type TestDeps } from './test.js';
 
 function root(deps: TestDeps) {
   const program = new Command('testsprite')
     .enablePositionalOptions()
-    .option('--output <mode>', '', 'json')
-    .option('--dry-run');
+    .option('--output <mode>', '', 'json');
   program.addCommand(createRunCommand(deps));
   function exits(command: Command) {
     command.exitOverride();
@@ -97,11 +95,7 @@ describe('single root run selection', () => {
       flag,
       'value',
     ]),
-    ...['--no-cancel-on-interrupt', '--skip-dependencies'].map(flag => [
-      '--testlist',
-      'list-1',
-      flag,
-    ]),
+    ['--testlist', 'list-1', '--skip-dependencies'],
   ])('rejects selectors or list flags before business work: %j', async (...args) => {
     const fetchImpl = vi.fn(
       async () =>
@@ -143,40 +137,437 @@ describe('single root run selection', () => {
   });
 });
 
-function json(body: unknown) {
+function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
-    status: 200,
+    status,
     headers: { 'content-type': 'application/json' },
   });
 }
 
-describe('run --dry-run banner', () => {
-  // With credentials, the environment preflight goes through a live client, so
-  // no dry-run response fires the lazy banner; the preview must emit it itself.
-  it.each([[['--project', 'project_1']], [['test_xyz']], [['a', 'b']]])(
-    'prints the banner exactly once for run %j',
-    async args => {
-      resetDryRunBannerForTesting();
-      const h = projectHarness({
-        answer: url => (url.pathname.endsWith('/env') ? json({ environments: [] }) : undefined),
-      });
-      await root(h.deps).run(['--dry-run', 'run', ...args]);
-      expect(h.stderr.filter(line => line === DRY_RUN_BANNER)).toHaveLength(1);
-      expect(h.calls.every(call => call.method === 'GET')).toBe(true);
-      expect(JSON.parse(h.stdout.join(''))).toMatchObject({ dryRun: true });
-    },
-  );
+/** What the server answers a run preview with. */
+function projectPreview(overrides: Record<string, unknown> = {}) {
+  return {
+    projectId: 'project_1',
+    total: 2,
+    integrationTests: 0,
+    tests: [
+      { testId: 'LOGIN-001', title: 'Logs in', requested: false },
+      { testId: 'test_xyz', title: 'Pays', requested: true },
+    ],
+    held: [],
+    environment: { id: 'env_default', name: 'default' },
+    createsEnvironment: false,
+    targetUrl: 'https://example.com',
+    credits: 1,
+    ...overrides,
+  };
+}
 
-  it('prints no banner when local validation refuses the dry run', async () => {
-    resetDryRunBannerForTesting();
-    const h = projectHarness();
+describe('run --dry-run', () => {
+  const previewPath = '/api/cli/v1/projects/project_1/runs/dry-run';
+  function previewHarness(
+    answer?: (url: URL, init: RequestInit) => Response | undefined,
+    preview = projectPreview(),
+  ) {
+    return projectHarness({
+      answer: (url, init) =>
+        answer?.(url, init) ??
+        (url.pathname === previewPath && init.method === 'POST' ? json(preview) : undefined),
+    });
+  }
+  /** A preview may read anything, and writes only its own question. */
+  const writes = (h: ReturnType<typeof projectHarness>) =>
+    h.calls.filter(call => call.method !== 'GET').map(call => call.url.pathname);
+
+  it('asks the server what a named test would start and prints it, starting nothing', async () => {
+    const h = previewHarness();
+    const createTunnelClient = vi.fn();
+    await root({ ...h.deps, createTunnelClient }).run(['run', 'test_xyz', '--dry-run']);
+
+    expect(writes(h)).toEqual([previewPath]);
+    const post = h.calls.find(call => call.method === 'POST')!;
+    expect(post.body).toEqual({ testIds: ['test_xyz'] });
+    expect(post.headers.has('idempotency-key')).toBe(false);
+    expect(createTunnelClient).not.toHaveBeenCalled();
+    expect(JSON.parse(h.stdout.join(''))).toEqual({
+      dryRun: true,
+      projects: [{ ...projectPreview(), tunnel: false }],
+      credits: 1,
+    });
+  });
+
+  it('text: the tests, the dependency the server adds, the environment and the cost', async () => {
+    const h = previewHarness();
+    await root(h.deps).run(['--output', 'text', 'run', 'test_xyz', '--dry-run']);
+
+    expect(h.stdout.join('\n')).toBe(
+      [
+        '[dry-run] Nothing was started or charged.',
+        '',
+        'Project project_1',
+        '  environment: default',
+        '  target URL:  https://example.com',
+        '  tunnel:      none',
+        '  would start 2 tests:',
+        '    LOGIN-001  Logs in  (dependency)',
+        '    test_xyz  Pays',
+        '  estimated cost: 1 credit',
+      ].join('\n'),
+    );
+  });
+
+  it('every requested test held: a waiting run names the run it would join, another is refused', async () => {
+    const conflict = () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 'CONFLICT',
+            message: 'Test case test_xyz already has run run_9 in flight.',
+            nextAction: 'Wait for it.',
+            requestId: 'req_1',
+            details: {
+              reason: 'run_in_flight',
+              conflicts: [{ testId: 'test_xyz', currentRunId: 'run_9', currentResultId: 'res_9' }],
+            },
+          },
+        }),
+        { status: 409, headers: { 'content-type': 'application/json' } },
+      );
+    const answer = (url: URL, init: RequestInit) =>
+      url.pathname === previewPath && init.method === 'POST' ? conflict() : undefined;
+
+    const waiting = previewHarness(answer);
+    await root(waiting.deps).run(['--output', 'text', 'run', 'test_xyz', '--wait', '--dry-run']);
+    expect(waiting.stdout.join('\n')).toContain('    test_xyz  run run_9');
+    expect(writes(waiting)).toEqual([previewPath]);
+
+    const detached = previewHarness(answer);
+    await expect(root(detached.deps).run(['run', 'test_xyz', '--dry-run'])).rejects.toMatchObject({
+      exitCode: 6,
+    });
+    expect(writes(detached)).toEqual([previewPath]);
+  });
+
+  it('a whole project sends no test ids; --env and --skip-dependencies ride along', async () => {
+    const h = previewHarness();
+    await root(h.deps).run([
+      'run',
+      '--project',
+      'project_1',
+      '--env',
+      'default',
+      '--skip-dependencies',
+      '--dry-run',
+    ]);
+
+    expect(h.calls.find(call => call.method === 'POST')!.body).toEqual({
+      environment: 'default',
+      skipDependencies: true,
+    });
+  });
+
+  it('--filter is resolved to the matching tests before the server is asked', async () => {
+    const h = previewHarness((url, init) =>
+      url.pathname === '/api/cli/v1/tests' && (init.method ?? 'GET') === 'GET'
+        ? json({
+            items: [
+              { id: 'a', title: 'checkout pays', type: 'frontend', projectId: 'project_1' },
+              { id: 'b', title: 'login', type: 'frontend', projectId: 'project_1' },
+            ],
+            nextToken: null,
+          })
+        : undefined,
+    );
+    await root(h.deps).run(['run', '--project', 'project_1', '--filter', 'checkout', '--dry-run']);
+
+    expect(h.calls.find(call => call.method === 'POST')!.body).toEqual({ testIds: ['a'] });
+  });
+
+  it('a filter that matches nothing previews nothing, writes no report and exits as the run would', async () => {
+    const h = previewHarness((url, init) =>
+      url.pathname === '/api/cli/v1/tests' && (init.method ?? 'GET') === 'GET'
+        ? json({ items: [], nextToken: null })
+        : undefined,
+    );
+    await expect(
+      root(h.deps).run(['run', '--project', 'project_1', '--filter', 'nope', '--dry-run']),
+    ).rejects.toMatchObject({ exitCode: 5 });
+
+    expect(writes(h)).toEqual([]);
+    expect(JSON.parse(h.stdout.join(''))).toEqual({ dryRun: true, projects: [], credits: 0 });
+
+    const allowed = previewHarness((url, init) =>
+      url.pathname === '/api/cli/v1/tests' && (init.method ?? 'GET') === 'GET'
+        ? json({ items: [], nextToken: null })
+        : undefined,
+    );
+    await root(allowed.deps).run([
+      'run',
+      '--project',
+      'project_1',
+      '--filter',
+      'nope',
+      '--dry-run',
+      '--allow-empty',
+    ]);
+    expect(writes(allowed)).toEqual([]);
+  });
+
+  it('a local environment: says a tunnel would open, and opens none', async () => {
+    const createTunnelClient = vi.fn();
+    const h = previewHarness(
+      url =>
+        url.pathname.endsWith('/projects/project_1/env')
+          ? json({
+              environments: [
+                { id: 'env_local', name: 'local', url: 'http://localhost:5173', isDefault: true },
+              ],
+            })
+          : undefined,
+      projectPreview({
+        environment: { id: 'env_local', name: 'local' },
+        targetUrl: 'http://localhost:5173',
+      }),
+    );
+    await root({ ...h.deps, createTunnelClient }).run([
+      '--output',
+      'text',
+      'run',
+      'test_xyz',
+      '--dry-run',
+    ]);
+
+    expect(writes(h)).toEqual([previewPath]);
+    expect(h.calls.find(call => call.method === 'POST')!.body).toEqual({
+      testIds: ['test_xyz'],
+      targetUrl: 'http://localhost:5173',
+      tunnel: true,
+    });
+    expect(createTunnelClient).not.toHaveBeenCalled();
+    expect(h.stdout.join('\n')).toContain('  tunnel:      would open');
+    expect(h.stderr.join('\n')).not.toContain('opening a tunnel');
+  });
+
+  it('blocked and held tests are listed with why they would not run', async () => {
+    const h = previewHarness(
+      undefined,
+      projectPreview({
+        tests: [
+          {
+            testId: 'test_xyz',
+            title: 'Refunds',
+            requested: true,
+            blocked: { reason: 'no_producer', message: 'nothing produces receipt' },
+          },
+        ],
+        held: [{ testId: 'CART-001', runId: 'run_9', resultId: 'res_9' }],
+        credits: 0,
+      }),
+    );
+    await root(h.deps).run(['--output', 'text', 'run', 'test_xyz', '--dry-run']);
+
+    const text = h.stdout.join('\n');
+    expect(text).toContain('  would start 0 tests');
+    expect(text).toContain('    test_xyz  Refunds: nothing produces receipt');
+    expect(text).toContain('    CART-001  run run_9');
+  });
+
+  it('a refusal is the error the run would get, with its exit code', async () => {
+    const h = previewHarness((url, init) =>
+      url.pathname === previewPath && init.method === 'POST'
+        ? json(
+            {
+              error: {
+                code: 'INSUFFICIENT_CREDITS',
+                message: 'Not enough credits.',
+                nextAction: 'Top up.',
+                requestId: 'req_1',
+                details: {},
+              },
+            },
+            402,
+          )
+        : undefined,
+    );
+    await expect(root(h.deps).run(['run', 'test_xyz', '--dry-run'])).rejects.toMatchObject({
+      code: 'INSUFFICIENT_CREDITS',
+      exitCode: 12,
+    });
+    expect(h.stdout).toEqual([]);
+  });
+
+  it('a server without the preview: UNSUPPORTED, and the run is not sent in its place', async () => {
+    const h = previewHarness((url, init) =>
+      url.pathname === previewPath && init.method === 'POST'
+        ? json({ message: `Cannot POST ${previewPath}`, error: 'Not Found', statusCode: 404 }, 404)
+        : undefined,
+    );
+    await expect(root(h.deps).run(['run', 'test_xyz', '--dry-run'])).rejects.toMatchObject({
+      code: 'UNSUPPORTED',
+      exitCode: 7,
+      message: 'This server cannot preview `testsprite run` yet.',
+    });
+    expect(writes(h)).toEqual([previewPath]);
+  });
+
+  it('needs credentials like the run it previews', async () => {
+    const h = previewHarness();
+    await expect(
+      root({ ...h.deps, env: {}, credentialsPath: '/nonexistent/credentials' }).run([
+        'run',
+        'test_xyz',
+        '--dry-run',
+      ]),
+    ).rejects.toMatchObject({ exitCode: 3 });
+    expect(h.calls).toEqual([]);
+  });
+
+  it('local validation still refuses before any request', async () => {
+    const h = previewHarness();
     const ids = Array.from({ length: 5001 }, (_, i) => `t${i}`);
-    await expect(root(h.deps).run(['--dry-run', 'run', ...ids])).rejects.toMatchObject({
+    await expect(
+      root(h.deps).run(['run', '--dry-run', '--max-concurrency', '0', ...ids.slice(0, 2)]),
+    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR', exitCode: 5 });
+    expect(h.calls).toEqual([]);
+  });
+
+  it('is a launch option: refused before `run wait`, unknown after it', async () => {
+    const h = previewHarness();
+    await expect(root(h.deps).run(['run', '--dry-run', 'wait', 'r1'])).rejects.toMatchObject({
       code: 'VALIDATION_ERROR',
-      exitCode: 5,
+    });
+    await expect(root(h.deps).run(['run', 'wait', 'r1', '--dry-run'])).rejects.toMatchObject({
+      code: 'commander.unknownOption',
     });
     expect(h.calls).toEqual([]);
-    expect(h.stderr).not.toContain(DRY_RUN_BANNER);
+  });
+
+  it('a test list: the list is read, the server is asked once, nothing is started', async () => {
+    const listPreview = {
+      listId: 'list-1',
+      projects: [
+        projectPreview(),
+        { projectId: 'p2', testIds: ['b'], refused: { reason: 'billing_hold', message: 'paused' } },
+      ],
+      notFound: ['zzz'],
+      credits: 1,
+    };
+    const h = projectHarness({
+      answer: (url, init) => {
+        if (url.pathname.endsWith('/testlist/list-1'))
+          return json({
+            id: 'list-1',
+            cases: [{ testId: 'test_xyz', type: 'frontend', projectId: 'project_1' }],
+            projectEnvironments: [],
+          });
+        if (url.pathname.endsWith('/testlist/list-1/run/dry-run') && init.method === 'POST')
+          return json(listPreview);
+      },
+    });
+    // An id that is not in the list is exit 4, as on the run; the preview is still printed.
+    await expect(
+      root(h.deps).run(['run', 'test_xyz', 'zzz', '--testlist', 'list-1', '--dry-run']),
+    ).rejects.toMatchObject({ exitCode: 4 });
+
+    expect(writes(h)).toEqual(['/api/cli/v1/testlist/list-1/run/dry-run']);
+    const post = h.calls.find(call => call.method === 'POST')!;
+    expect(post.body).toEqual({ testIds: ['test_xyz', 'zzz'] });
+    expect(post.headers.has('idempotency-key')).toBe(false);
+    expect(JSON.parse(h.stdout.join(''))).toEqual({
+      dryRun: true,
+      projects: [{ ...projectPreview(), tunnel: false }, listPreview.projects[1]],
+      notFound: ['zzz'],
+      credits: 1,
+    });
+  });
+
+  it('a test list on a local environment asks with tunnel: true and names the frontend tests', async () => {
+    const createTunnelClient = vi.fn();
+    const h = projectHarness({
+      answer: (url, init) => {
+        if (url.pathname.endsWith('/testlist/list-1'))
+          return json({
+            id: 'list-1',
+            cases: [{ testId: 'test_xyz', type: 'frontend', projectId: 'project_1' }],
+            projectEnvironments: [],
+          });
+        if (url.pathname.endsWith('/projects/project_1/env'))
+          return json({
+            environments: [
+              { id: 'env_local', name: 'local', url: 'http://localhost:5173', isDefault: true },
+            ],
+          });
+        if (url.pathname.endsWith('/testlist/list-1/run/dry-run') && init.method === 'POST')
+          return json({ listId: 'list-1', projects: [projectPreview()], credits: 1 });
+      },
+    });
+    await root({ ...h.deps, createTunnelClient }).run(['run', '--testlist', 'list-1', '--dry-run']);
+
+    expect(h.calls.find(call => call.method === 'POST')!.body).toEqual({
+      testIds: ['test_xyz'],
+      tunnel: true,
+    });
+    expect(createTunnelClient).not.toHaveBeenCalled();
+    expect(JSON.parse(h.stdout.join('')).projects[0]).toMatchObject({ tunnel: true });
+  });
+
+  it('a test list on a local environment previews the tunnel only when the run would open one', async () => {
+    const h = projectHarness({
+      answer: (url, init) => {
+        if (url.pathname.endsWith('/testlist/list-1'))
+          return json({
+            id: 'list-1',
+            cases: [{ testId: 'test_xyz', type: 'frontend', projectId: 'project_1' }],
+            projectEnvironments: [],
+          });
+        if (url.pathname.endsWith('/projects/project_1/env'))
+          return json({
+            environments: [
+              { id: 'env_local', name: 'local', url: 'http://localhost:5173', isDefault: true },
+            ],
+          });
+        if (url.pathname.endsWith('/testlist/list-1/run/dry-run') && init.method === 'POST')
+          return json({ listId: 'list-1', projects: [projectPreview()], credits: 1 });
+      },
+    });
+    await expect(
+      root(h.deps).run(['run', '--testlist', 'list-1', '--dry-run', '--max-concurrency', '11']),
+    ).rejects.toMatchObject({ exitCode: 5 });
+    expect(writes(h)).toEqual([]);
+
+    await root(h.deps).run(['run', '--testlist', 'list-1', '--dry-run', '--no-wait']);
+    expect(h.calls.find(call => call.method === 'POST')!.body).toEqual({});
+  });
+
+  it('a test list whose every project would be refused previews as exit 6', async () => {
+    const h = projectHarness({
+      answer: (url, init) => {
+        if (url.pathname.endsWith('/testlist/list-1')) return json({ id: 'list-1', cases: [] });
+        if (url.pathname.endsWith('/testlist/list-1/run/dry-run') && init.method === 'POST')
+          return json({
+            listId: 'list-1',
+            projects: [{ projectId: 'p2', testIds: ['b'], refused: { reason: 'local_address' } }],
+            credits: 0,
+          });
+      },
+    });
+    await expect(
+      root(h.deps).run(['run', '--testlist', 'list-1', '--dry-run']),
+    ).rejects.toMatchObject({ exitCode: 6 });
+  });
+
+  it('an empty test list previews as exit 5, or 0 with --allow-empty', async () => {
+    const h = projectHarness({
+      answer: (url, init) => {
+        if (url.pathname.endsWith('/testlist/list-1')) return json({ id: 'list-1', cases: [] });
+        if (url.pathname.endsWith('/testlist/list-1/run/dry-run') && init.method === 'POST')
+          return json({ listId: 'list-1', projects: [], credits: 0 });
+      },
+    });
+    await expect(
+      root(h.deps).run(['run', '--testlist', 'list-1', '--dry-run']),
+    ).rejects.toMatchObject({ exitCode: 5 });
+    await root(h.deps).run(['run', '--testlist', 'list-1', '--dry-run', '--allow-empty']);
   });
 });
 

@@ -185,13 +185,9 @@ export const RUN_RESPONSE_SCHEMA: v.GenericSchema<unknown, RunResponse> = v.loos
   // load-bearing: valibot applies a default only when the key is absent, and
   // skips the assignment entirely when that default is `undefined` — so an
   // omitted field stays an ABSENT key and `--output json` passes it through
-  // unchanged instead of materializing `"dashboardUrl": null` on every run.
+  // unchanged instead of materializing `"portalUrl": null` on every run.
   // Locked by tests in response-schemas.test.ts.
-  dashboardUrl: v.nullish(v.string(), undefined),
-  // Same absent-key-preserving contract as `dashboardUrl` (see the note above):
-  // the run-scoped execution-result link is absent when the server has none,
-  // and never materialized as null.
-  executionUrl: v.nullish(v.string(), undefined),
+  portalUrl: v.nullish(v.string(), undefined),
 });
 
 // ---------------------------------------------------------------------------
@@ -238,17 +234,12 @@ export const TRIGGER_RUN_RESPONSE_SCHEMA: v.GenericSchema<unknown, TriggerRunRes
     enqueuedAt: v.string(),
     codeVersion: v.string(),
     targetUrl: v.string(),
-    // Optional with NO default (rule 3): `undefined` means this backend
-    // predates the field; the CLI reports the server's decision as given.
-    autoHeal: v.optional(v.boolean()),
     // The run's environment — optional with no default (rule 3, optional branch).
     environment: OPTIONAL_ENVIRONMENT_SCHEMA,
-    // Server-built portal links (backend ≥ the run-links change). Optional
-    // with no default (rule 3): an older backend omits them, and a run
-    // the server could not link stays ABSENT — the renderer prints a
-    // `dashboard` line only when the key is present.
-    dashboardUrl: v.optional(v.string()),
-    executionUrl: v.optional(v.string()),
+    // Server-built portal link. Optional with no default (rule 3): an older
+    // backend omits it, and a run the server could not link stays ABSENT —
+    // the renderer prints a `portalUrl` line only when the key is present.
+    portalUrl: v.optional(v.string()),
     // Present-or-omitted echo of the request's `skipDependencies: true`; no default.
     skipDependencies: v.optional(v.boolean()),
   });
@@ -264,14 +255,13 @@ export const PROJECT_RUN_RESPONSE_SCHEMA: v.GenericSchema<unknown, ProjectRunRes
     projectId: v.pipe(v.string(), v.nonEmpty()),
     enqueuedAt: v.string(),
     total: v.pipe(v.number(), v.integer(), v.minValue(0)),
-    autoHeal: v.boolean(),
     maxConcurrency: v.optional(v.number()),
     environment: v.nullable(
       v.looseObject({ id: v.nullable(v.string()), name: v.nullable(v.string()) }),
     ),
     targetUrl: v.nullable(v.string()),
     tunnelClientId: v.optional(v.string()),
-    dashboardUrl: v.optional(v.string()),
+    portalUrl: v.optional(v.string()),
     blocked: v.array(
       v.looseObject({
         testId: v.string(),
@@ -286,10 +276,8 @@ export const PROJECT_RUN_RESPONSE_SCHEMA: v.GenericSchema<unknown, ProjectRunRes
 /** Mirrors `BatchRunFreshResponse` (runs.types.ts): `POST /tests/batch/run`. */
 export const BATCH_RUN_FRESH_RESPONSE_SCHEMA: v.GenericSchema<unknown, BatchRunFreshResponse> =
   v.looseObject({
-    // See TRIGGER_RUN_RESPONSE_SCHEMA; absence carries the same meaning.
-    autoHeal: v.optional(v.boolean()),
-    // Mirrors BatchRunFreshAccepted (runs.types.ts); dashboardUrl is
-    // client-synthesized, tolerated as optional.
+    // Mirrors BatchRunFreshAccepted (runs.types.ts); the loose object passes
+    // a server-built portalUrl through.
     accepted: v.array(
       v.looseObject({
         testId: v.string(),
@@ -321,9 +309,9 @@ export const BATCH_RUN_FRESH_RESPONSE_SCHEMA: v.GenericSchema<unknown, BatchRunF
       }),
     ),
     // Project-level closing link. Absent-key-preserving like `RUN_RESPONSE_SCHEMA`'s
-    // `dashboardUrl` (see the note there); `null` passes through as a present
+    // `portalUrl` (see the note there); `null` passes through as a present
     // key meaning "no correct page".
-    dashboardUrl: v.nullish(v.string(), undefined),
+    portalUrl: v.nullish(v.string(), undefined),
     // An exact echo confirms that the backend read the target URL override.
     targetUrl: v.optional(v.string()),
     // Same contract for the CI fields: a client that sent one and gets no
@@ -591,7 +579,7 @@ const RESULT_RUN_SCHEMA: v.GenericSchema<unknown, ResultRun> = v.looseObject({
   created: lenient(v.string()),
   modified: lenient(v.string()),
   targetUrl: lenient(v.string()),
-  dashboardUrl: lenient(v.string()),
+  portalUrl: lenient(v.string()),
 });
 
 /** Mirrors `ResultList` (result/types.ts): `GET /results?run=…` or `?test=…`. */

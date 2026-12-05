@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 
 import { Command, CommanderError, Option } from 'commander';
-import { createAgentCommand } from './commands/agent.js';
+import {
+  createDeprecatedAgentCommand,
+  createSkillsCommand,
+  DEPRECATED_GROUP_NAME,
+} from './commands/agent.js';
 import { createAuthCommand } from './commands/auth.js';
 import { createCiCommand } from './commands/ci.js';
 import { createConversationCommands } from './commands/conversation.js';
@@ -33,7 +37,11 @@ import {
 import { Output, isOutputMode } from './lib/output.js';
 import { maybeInstallProxyAgent } from './lib/proxy.js';
 import { redactDeep } from './lib/redact.js';
-import { removedCommandPointer, removedOptionPointer } from './lib/removed-commands.js';
+import {
+  removedArgumentPointer,
+  removedCommandPointer,
+  removedOptionPointer,
+} from './lib/removed-commands.js';
 import { jsonForTerminal, terminalSafe, terminalSafeLine } from './lib/terminal-text.js';
 import {
   buildInterruptEnvelope,
@@ -48,7 +56,6 @@ import {
   classifyCliError,
   isTelemetryOptedOut,
   recordOutcome,
-  recordTelemetryExtras,
   tryResolveTelemetryAuth,
   type ResolvedTelemetryAuth,
   type WaitTimeoutTelemetry,
@@ -82,10 +89,6 @@ program
     'Log HTTP retry / backoff / polling transitions to stderr (lighter than --debug)',
   )
   .option('--debug', 'Print HTTP method/path, request id, latency, retry decisions to stderr')
-  .option(
-    '--dry-run',
-    'Skip the network and credentials; emit a canned sample matching the OpenAPI contract. Exception: run launches (`run --project`, `run <test-id...>`, `run --testlist`) with credentials and no explicit target may make read-only GETs to preview an automatic tunnel target; nothing is created or started.',
-  )
   .option(
     '--request-timeout <seconds>',
     'Per-request timeout in seconds (default 120; range 1–600, values outside are clamped). ' +
@@ -122,7 +125,9 @@ program.addCommand(
 );
 program.addCommand(createScheduleCommand({}));
 program.addCommand(createTunnelCommand({}));
-program.addCommand(createAgentCommand({}));
+program.addCommand(createSkillsCommand({}));
+// The group's old name: it still runs, and is left out of help and completion.
+program.addCommand(createDeprecatedAgentCommand({}), { hidden: true });
 program.addCommand(createUsageCommand());
 program.addCommand(createDoctorCommand());
 program.addCommand(createCompletionCommand(() => buildCompletionSpec()));
@@ -160,7 +165,8 @@ program.parseOptions = args => {
 // real commands, subcommands, and global flags.
 function buildCompletionSpec(): CompletionSpec {
   const subcommands: Record<string, string[]> = {};
-  for (const command of program.commands) {
+  const commands = program.commands.filter(command => command.name() !== DEPRECATED_GROUP_NAME);
+  for (const command of commands) {
     const subs = command.commands.map(sub => sub.name()).filter(name => name !== 'help');
     if (subs.length > 0) subcommands[command.name()] = subs;
   }
@@ -171,7 +177,7 @@ function buildCompletionSpec(): CompletionSpec {
   if (!flags.includes('--help')) flags.push('--help');
   return {
     program: 'testsprite',
-    commands: [...new Set([...program.commands.map(command => command.name()), 'help'])],
+    commands: [...new Set([...commands.map(command => command.name()), 'help'])],
     subcommands,
     globalFlags: flags,
   };
@@ -188,6 +194,9 @@ let pendingCommanderErrorMsg: string | null = null;
 // skips those. Read by the success + error telemetry emits around parseAsync.
 let ranCommandPath = '';
 
+// Whether the leaf command ran as a `--dry-run` preview.
+let ranDryRun = false;
+
 // Whether the command that ran should emit telemetry. `completion` (its stdout
 // is eval'd by shells) is kept off the beacon, same as the update notice. Set by
 // the preAction hook.
@@ -199,7 +208,6 @@ let telemetryAuth: ResolvedTelemetryAuth | undefined;
 
 // Local project admission failures must exit without any TestSprite HTTP,
 // including telemetry.
-let telemetryLocalProject = false;
 
 // Propagate exitOverride AND the buffered outputError config to every
 // subcommand in the tree. Commander's addCommand() does NOT inherit either
@@ -323,13 +331,8 @@ function telemetryGlobals(): {
   output?: string;
   dryRun?: boolean;
 } {
-  const g = program.opts<{
-    profile?: string;
-    endpointUrl?: string;
-    output?: string;
-    dryRun?: boolean;
-  }>();
-  return { profile: g.profile, endpointUrl: g.endpointUrl, output: g.output, dryRun: g.dryRun };
+  const g = program.opts<{ profile?: string; endpointUrl?: string; output?: string }>();
+  return { profile: g.profile, endpointUrl: g.endpointUrl, output: g.output, dryRun: ranDryRun };
 }
 
 // Best-effort onboarding nudge (see lib/skill-nudge.ts): when a configured
@@ -348,15 +351,10 @@ program.hook('preAction', (_thisCommand, actionCommand) => {
     endpointUrl?: string;
     dryRun?: boolean;
     debug?: boolean;
-    local?: string;
-    localHost?: string;
   };
-  // Preserve explicit --local attempts (project env create), including refusals;
-  // only flag presence is recorded. Automatic tunnel paths record the same fact.
-  if (globals.local !== undefined) recordTelemetryExtras({ local: true });
-  telemetryLocalProject =
-    commandPath === 'project create' &&
-    (globals.local !== undefined || globals.localHost !== undefined);
+  // `--dry-run` belongs to the leaf, so it is read here: a preview is not
+  // reported as the command it previews.
+  ranDryRun = globals.dryRun === true;
   // Telemetry gate, same reason as the update notice below: skip `completion`
   // (its stdout is eval'd by shells). Resolve auth now, before the command's
   // action runs, so `auth remove` still reports on the key it used; skip the
@@ -443,11 +441,6 @@ try {
   }
 } catch (err) {
   const telemetryOutcome = classifyCliError(err);
-  const localProjectAdmissionFailure =
-    telemetryLocalProject &&
-    err instanceof ApiError &&
-    err.code === 'VALIDATION_ERROR' &&
-    err.requestId === 'local';
   // Flush the outcome AFTER the error is rendered to stderr below (via each
   // branch's `flushThenSetExitCode`), so a slow backend never delays the
   // user's error. The classification mirrors the exit-code mapping the
@@ -462,7 +455,7 @@ try {
   // script/CI/agent that branches on it. Draining takes milliseconds and is
   // exactly how the success path above already exits.
   const flushThenSetExitCode = async (code: number): Promise<void> => {
-    if (telemetryEmit && !localProjectAdmissionFailure) {
+    if (telemetryEmit) {
       await recordOutcome(
         {
           command: ranCommandPath,
@@ -622,7 +615,9 @@ try {
       // A removed command also says where it went, by the
       // same walk that found the unknown name (Commander's own error and the
       // one raised before a group's help both arrive here). A removed option
-      // does too, from the command the arguments name and the message it wrote.
+      // does too, from the command the arguments name and the message it wrote,
+      // and so does a `project env` command given its project as an argument,
+      // the way it took it until 0.18.0.
       const unknown =
         err.code === 'commander.unknownCommand' ? unknownCommandIn(program.args) : undefined;
       const removedPointer =
@@ -630,7 +625,9 @@ try {
           ? removedCommandPointer(commandPathOf(unknown.group), unknown.name)
           : err.code === 'commander.unknownOption'
             ? removedOptionPointer(commandPathOf(commandNamedBy(program.args)), err.message)
-            : undefined;
+            : err.code === 'commander.excessArguments'
+              ? removedArgumentPointer(commandPathOf(commandNamedBy(program.args)))
+              : undefined;
       process.stderr.write(
         renderCommanderError(pendingCommanderErrorMsg, err.message, commanderMode, removedPointer),
       );

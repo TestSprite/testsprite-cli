@@ -193,7 +193,7 @@ export interface RequestOptions<T = unknown> {
   /**
    * Per-request header overrides merged on top of the defaults
    * (`x-api-key`, `x-request-id`, `accept`, `user-agent`). Used for
-   * mutation routes that need `Idempotency-Key` / `If-Match`.
+   * mutation routes that need `If-Match`.
    */
   headers?: Record<string, string>;
   /**
@@ -219,13 +219,12 @@ export interface RequestOptions<T = unknown> {
    */
   retryOnRateLimit?: boolean;
   /**
-   * The endpoint absorbs a replay with no side effect even without an
-   * `Idempotency-Key` (a re-cancel is a 200 no-op, a binding is gone after
-   * any DELETE), so a keyless write may still retry a 5xx envelope and a
-   * transport failure (a fetch rejection, a connection dropped mid-response,
-   * a bare 408/502/504). Without it, keyless POST/PUT/PATCH/DELETE are sent
-   * once on either: the server may have committed before failing. Never set
-   * it on an arbitrary keyless mutation.
+   * The endpoint absorbs a replay with no side effect (a re-cancel is a 200
+   * no-op, a binding is gone after any DELETE), so this write may retry a
+   * 5xx envelope and a transport failure (a fetch rejection, a connection
+   * dropped mid-response, a bare 408/502/504). Without it, POST/PUT/PATCH/
+   * DELETE are sent once on either: the server may have committed before
+   * failing. Never set it on an arbitrary mutation.
    */
   replaySafe?: boolean;
   /**
@@ -399,13 +398,12 @@ export class HttpClient {
   async triggerProjectRun(
     projectId: string,
     body: ProjectRunRequest,
-    options: { idempotencyKey: string; signal?: AbortSignal },
+    options: { signal?: AbortSignal } = {},
   ): Promise<RequestResult<ProjectRunResponse>> {
     return this.postWithMeta<ProjectRunResponse>(
       `/projects/${encodeURIComponent(projectId)}/runs`,
       {
         body,
-        headers: { 'idempotency-key': options.idempotencyKey },
         signal: options.signal,
         schema: PROJECT_RUN_RESPONSE_SCHEMA,
         retryOnConflict: false,
@@ -415,18 +413,16 @@ export class HttpClient {
 
   /**
    * POST /api/cli/v1/tests/{testId}/runs
-   * Trigger a run and return the queued-run envelope.
-   * The caller must supply an `idempotencyKey` which is sent as the
-   * `Idempotency-Key` header per M3.2 piece-1 §2 contract.
+   * Trigger a run and return the queued-run envelope. Sent once: a launch
+   * whose answer is lost is never replayed.
    */
   async triggerRun(
     testId: string,
     body: TriggerRunBody,
-    options: { idempotencyKey: string; signal?: AbortSignal },
+    options: { signal?: AbortSignal } = {},
   ): Promise<TriggerRunResponse> {
     return this.postWithMeta<TriggerRunResponse>(`/tests/${encodeURIComponent(testId)}/runs`, {
       body,
-      headers: { 'idempotency-key': options.idempotencyKey },
       signal: options.signal,
       schema: TRIGGER_RUN_RESPONSE_SCHEMA,
       // 409 on POST /runs means "another run is already in flight" — a
@@ -443,11 +439,10 @@ export class HttpClient {
   async triggerRunWithMeta(
     testId: string,
     body: TriggerRunBody,
-    options: { idempotencyKey: string; signal?: AbortSignal },
+    options: { signal?: AbortSignal } = {},
   ): Promise<RequestResult<TriggerRunResponse>> {
     return this.postWithMeta<TriggerRunResponse>(`/tests/${encodeURIComponent(testId)}/runs`, {
       body,
-      headers: { 'idempotency-key': options.idempotencyKey },
       signal: options.signal,
       schema: TRIGGER_RUN_RESPONSE_SCHEMA,
       retryOnConflict: false,
@@ -464,11 +459,10 @@ export class HttpClient {
    */
   async triggerBatchRunFresh(
     body: BatchRunFreshRequest,
-    options: { idempotencyKey: string; signal?: AbortSignal },
+    options: { signal?: AbortSignal } = {},
   ): Promise<BatchRunFreshResponse> {
     return this.postWithMeta<BatchRunFreshResponse>('/tests/batch/run', {
       body,
-      headers: { 'idempotency-key': options.idempotencyKey },
       signal: options.signal,
       schema: BATCH_RUN_FRESH_RESPONSE_SCHEMA,
       retryOnConflict: false,
@@ -492,13 +486,12 @@ export class HttpClient {
       targetUrl?: string;
       maxConcurrency?: number;
     },
-    options: { idempotencyKey: string; signal?: AbortSignal },
+    options: { signal?: AbortSignal } = {},
   ): Promise<CliTestListRunResponse> {
     return this.postWithMeta<CliTestListRunResponse>(
       `/testlist/${encodeURIComponent(listId)}/run`,
       {
         body,
-        headers: { 'idempotency-key': options.idempotencyKey },
         signal: options.signal,
         schema: TESTLIST_RUN_RESPONSE_SCHEMA,
         retryOnConflict: false,
@@ -530,11 +523,8 @@ export class HttpClient {
   /**
    * POST /api/cli/v1/tunnel — mint a tunnel client for a run on a local environment.
    *
-   * The ONLY response on this surface that carries a secret. Deliberately NOT
-   * sent with an `Idempotency-Key`: the interceptor persists the response body
-   * for the whole replay window, so an idempotent mint would put a live
-   * credential in the idempotency store — the exact copy the server-side
-   * binding exists to avoid. The server rate-limits this route instead.
+   * The ONLY response on this surface that carries a secret. The server
+   * rate-limits this route.
    *
    * `retryOnConflict: false` for the same reason `triggerRun` opts out: a 409
    * here means the per-principal live-binding cap is reached, which is a
@@ -602,8 +592,8 @@ export class HttpClient {
   /**
    * DELETE /api/cli/v1/tunnel/{clientId} — destroy a binding. 204, idempotent.
    *
-   * No body, no `Idempotency-Key`: the operation is idempotent by definition
-   * and this is the call made from a `finally` block, including after a
+   * No body: the operation is idempotent by definition and this is the call
+   * made from a `finally` block, including after a
    * signal, where there is least room for extra ceremony.
    */
   async deleteTunnel(clientId: string, options: { signal?: AbortSignal } = {}): Promise<void> {
@@ -620,7 +610,7 @@ export class HttpClient {
    * Cancel the entire execution without enumerating its results. Repeated and
    * terminal cancellation returns HTTP 200 with alreadyCancelled/alreadyFinished;
    * unknown and cross-tenant execution IDs return 404. Per-result refund outcomes
-   * are returned by the server. No request body or idempotency key is required.
+   * are returned by the server. No request body is required.
    */
   async cancelRun(runId: string, options?: { signal?: AbortSignal }): Promise<CancelRunResponse> {
     return this.post<CancelRunResponse>(`/runs/${encodeURIComponent(runId)}/cancel`, {
@@ -881,7 +871,7 @@ export class HttpClient {
                     code: 'INTERNAL',
                     message: `Response shape mismatch from ${shortPath(path)}.`,
                     nextAction:
-                      'Retry; if it persists, report this requestId (the server returned an unexpected shape).',
+                      'The server answered with an unexpected shape. A command that changes or launches something may have been applied: check before running it again. If it persists, report this requestId.',
                     requestId,
                     details: { issues },
                   },
@@ -1001,10 +991,15 @@ export class HttpClient {
         // frees the resource, not that the condition clears on its own.
         const retryOnRateLimit =
           options.retryOnRateLimit !== false && !isStandingRateLimit(apiError);
-        // A 5xx can land after the server committed the write, so a keyless
-        // write is not replayed on one (the same rule #256 applies to
-        // transport failures). 429 / 409 are refusals and still retry.
-        const serverFault = apiError.code === 'INTERNAL' || apiError.code === 'UNAVAILABLE';
+        // A 5xx can land after the server committed the write, so a write is
+        // not replayed on one (the same rule applies to transport failures).
+        // 429 / 409 are refusals and still retry.
+        // Judged by the status as well as the envelope's code: a gateway can
+        // pair a 5xx with a body that names a refusal.
+        const serverFault =
+          apiError.code === 'INTERNAL' ||
+          apiError.code === 'UNAVAILABLE' ||
+          (apiError.httpStatus ?? 0) >= 500;
         const replaySafe = allowTransportRetry || options.replaySafe === true;
         const decision =
           allowRetry && (replaySafe || !serverFault)
@@ -1124,7 +1119,7 @@ export class HttpClient {
     // treated as a missing key by the backend.
     if (this.apiKey) headers['x-api-key'] = this.apiKey;
     if (options.body !== undefined) headers['content-type'] = 'application/json';
-    // Mutation-route headers (Idempotency-Key, If-Match) get merged last
+    // Mutation-route headers (If-Match) get merged last
     // so callers cannot accidentally strip the auth or request-id keys.
     if (options.headers) {
       for (const [name, value] of Object.entries(options.headers)) {
@@ -1472,7 +1467,8 @@ export function malformedResponseError(
         `login page can return HTML with a success status.`,
       nextAction:
         'Check HTTPS_PROXY and that nothing on this network answers in place of the ' +
-        'TestSprite API, then retry.',
+        'TestSprite API. A command that changes or launches something may have been ' +
+        'applied: check before running it again.',
       requestId,
       details: {
         httpStatus: response.status,
@@ -1506,7 +1502,7 @@ async function readBoundedText(
 ): Promise<string> {
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > maxBytes) {
-    throw responseTooLargeError(requestId, maxBytes, declared);
+    throw responseTooLargeError(requestId, maxBytes, response.status, declared);
   }
   const stream = response.body;
   if (stream === null) {
@@ -1514,7 +1510,7 @@ async function readBoundedText(
     // buffered read, then enforce the cap on the materialized text.
     const text = await response.text();
     if (new TextEncoder().encode(text).length > maxBytes) {
-      throw responseTooLargeError(requestId, maxBytes);
+      throw responseTooLargeError(requestId, maxBytes, response.status);
     }
     return text;
   }
@@ -1529,7 +1525,7 @@ async function readBoundedText(
       total += value.byteLength;
       if (total > maxBytes) {
         await reader.cancel();
-        throw responseTooLargeError(requestId, maxBytes, total);
+        throw responseTooLargeError(requestId, maxBytes, response.status, total);
       }
       chunks.push(value);
     }
@@ -1564,23 +1560,28 @@ function concatChunks(chunks: readonly Uint8Array[], total: number): Uint8Array 
 function responseTooLargeError(
   requestId: string,
   maxBytes: number,
+  httpStatus: number,
   observedBytes?: number,
 ): ApiError {
   const limitMiB = Math.round(maxBytes / (1024 * 1024));
-  return new ApiError({
-    code: 'PAYLOAD_TOO_LARGE',
-    message:
-      `The server response exceeded the client-side ${limitMiB} MiB limit and was not ` +
-      `buffered, to avoid unbounded memory use.`,
-    nextAction:
-      'Ask for fewer items and retry, e.g. with a smaller --page-size or --limit, or a ' +
-      'narrower --status, where the command offers them.',
-    requestId,
-    details: {
-      maxBytes,
-      ...(observedBytes !== undefined ? { observedBytes } : {}),
+  return new ApiError(
+    {
+      code: 'PAYLOAD_TOO_LARGE',
+      message:
+        `The server response exceeded the client-side ${limitMiB} MiB limit and was not ` +
+        `buffered, to avoid unbounded memory use.`,
+      nextAction:
+        'Ask for fewer items and retry, e.g. with a smaller --page-size or --limit, or a ' +
+        'narrower --status, where the command offers them.',
+      requestId,
+      details: {
+        maxBytes,
+        ...(observedBytes !== undefined ? { observedBytes } : {}),
+      },
     },
-  });
+    // The server answered: a write this was the answer to has been applied.
+    httpStatus,
+  );
 }
 
 export function parseRetryAfter(headerValue: string | null): number | undefined {
@@ -1629,19 +1630,12 @@ function transportRetryDecision(attempt: number, random: () => number): RetryDec
 }
 
 function canRetryTransport(method: string, options: RequestOptions): boolean {
-  return (
-    options.replaySafe === true || isIdempotentMethod(method) || hasIdempotencyKey(options.headers)
-  );
+  return options.replaySafe === true || isIdempotentMethod(method);
 }
 
 function isIdempotentMethod(method: string): boolean {
   const normalized = method.toUpperCase();
   return normalized === 'GET' || normalized === 'HEAD';
-}
-
-function hasIdempotencyKey(headers: Record<string, string> | undefined): boolean {
-  if (!headers) return false;
-  return Object.keys(headers).some(name => name.toLowerCase() === 'idempotency-key');
 }
 
 function apiRetryDecision(
@@ -1654,8 +1648,8 @@ function apiRetryDecision(
 ): RetryDecision {
   switch (code) {
     // M3.2 piece-1 / piece-2: `PRECONDITION_FAILED` (etag mismatch),
-    // `IDEMPOTENCY_BODY_MISMATCH` (caller mutated body across retries),
-    // and `PAYLOAD_TOO_LARGE` (350 KB cap) are all caller-side bugs —
+    // `IDEMPOTENCY_BODY_MISMATCH` (no longer reachable: no request carries
+    // an idempotency key), and `PAYLOAD_TOO_LARGE` (350 KB cap) are all caller-side bugs —
     // never retry, exit immediately with the typed envelope.
     // INSUFFICIENT_CREDITS is non-retriable: out-of-credits cannot self-heal.
     // The RATE_LIMITED credits sub-case is re-mapped to INSUFFICIENT_CREDITS

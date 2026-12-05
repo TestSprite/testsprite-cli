@@ -482,7 +482,7 @@ describe('runDoctor — a verify skill written by an earlier CLI', () => {
   it('warns, naming the target to re-install, rather than reporting it installed', async () => {
     writeProfile('default', { apiKey: 'sk-user-abc' }, { path: credentialsPath });
     const project = mkdtempSync(join(tmpdir(), 'doctor-stale-skill-'));
-    // A marker that hashes an older body: what `agent status` reports as stale.
+    // A marker that hashes an older body: what `skills status` reports as stale.
     const oldBody = '# TestSprite Verification Loop\n\nold body from a previous CLI release\n';
     const file = join(project, pathFor('claude', 'testsprite-verify'));
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- this test's own mkdtempSync project dir.
@@ -505,7 +505,7 @@ describe('runDoctor — a verify skill written by an earlier CLI', () => {
     expect(report.failures).toBe(0);
     const line = capture.stdout.find(l => l.includes('Verify skill'));
     expect(line).toContain('[WARN]');
-    expect(line).toContain('testsprite agent install claude --force');
+    expect(line).toContain('testsprite skills install claude --force');
   });
 });
 
@@ -571,32 +571,6 @@ describe('runDoctor — warnings do not fail', () => {
     expect(report.failures).toBe(0);
     const out = capture.stdout.join('\n');
     expect(out).toContain('[WARN] Gitignore safety');
-  });
-
-  it('--dry-run skips connectivity and never calls fetch, missing key is a warning', async () => {
-    const fetchImpl = vi.fn(async () => {
-      throw new Error('fetch must not be called under --dry-run');
-    }) as unknown as DoctorDeps['fetchImpl'];
-    const { capture, deps } = makeCapture();
-    const report = await runDoctor(
-      { profile: 'default', output: 'text', debug: false, dryRun: true },
-      {
-        env: {},
-        credentialsPath,
-        cwd: '/project',
-        nodeVersion: '22.13.0',
-        existsSync: () => true,
-        readFileSync: (p: string) => {
-          if (p.endsWith('.gitignore')) return '.testsprite/';
-          return '';
-        },
-        fetchImpl,
-        ...deps,
-      },
-    );
-    expect(report.failures).toBe(0);
-    expect(fetchImpl).not.toHaveBeenCalled();
-    expect(capture.stdout.join('\n')).toContain('skipped under --dry-run');
   });
 });
 

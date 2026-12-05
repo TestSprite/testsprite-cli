@@ -5,7 +5,7 @@ description: Stand up a complete, runnable TestSprite test suite for the current
 
 <!--
   Canonical reference for the `testsprite-onboard` skill installed by
-  `testsprite agent install` / `testsprite setup`.
+  `testsprite skills install` / `testsprite setup`.
 
   The `description` in the frontmatter above is the SINGLE SOURCE OF TRUTH for
   the skill's auto-load description; a unit test asserts byte-identity between it
@@ -84,7 +84,7 @@ testsprite project env create <projectId> --name local --url http://localhost:<p
 
 `--url` also takes `http://127.0.0.1:<port>` or `http://[::1]:<port>`, and the app's
 entry path may follow (`--url http://localhost:<port>/app`); `--local <port>` is shorthand
-for `--url http://localhost:<port>`. Dead port: exit 5 (`--skip-preflight` bypasses).
+for `--url http://localhost:<port>`. A dead port is saved with a warning; a run on it exits 5.
 A backend project can't be local: its environment must point at a publicly deployed API.
 Local runs work on Free and need `run:tunnel` (mint a new key if missing).
 
@@ -151,10 +151,10 @@ testsprite run <test-id> --env local                # local frontend
 ```
 
 Do **not** run the whole suite automatically. Frontend runs, including local runs,
-cost 0.5 credit each; check `testsprite usage` before sizing the suite.
+spend credits; check `testsprite usage` before sizing the suite.
 Local runs wait (1200 s each). Put several in ONE `run <id> <id> --env local`
 (one tunnel, 5 at a time; each process holds 1 of 5 tunnel slots). Keep the stderr
-`Run <run-id>` receipt. An owned local timeout cancels by default: start a new run with
+`Run <run-id>` receipt. An owned local timeout requests cancellation; read the outcome, then start a new run with
 `--env local --timeout 1800`, not `run wait`. For a frontend test cancelled before a terminal verdict the server attempts a refund; read the reported `refund`.
 
 ### 5. Report

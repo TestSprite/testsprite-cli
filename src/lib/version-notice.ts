@@ -44,14 +44,12 @@ export interface VersionNoticeDeps {
   isTTY?: boolean;
   /** The command's `--output` mode; `'json'` suppresses the advisory. */
   outputMode?: string;
-  /** Suppress under `--dry-run` (the dry-run fetch returns no real headers). */
-  dryRun?: boolean;
   /** Sink for the single advisory line. */
   stderr?: (line: string) => void;
 }
 
 /**
- * The gates every advisory shares: opt-out env, dry-run, a present + parseable
+ * The gates every advisory shares: opt-out env, a present + parseable
  * floor, and the running version strictly below it. Pure.
  */
 function isBelowFloor(info: ServerVersionInfo, deps: VersionNoticeDeps): boolean {
@@ -60,7 +58,6 @@ function isBelowFloor(info: ServerVersionInfo, deps: VersionNoticeDeps): boolean
 
   const optOut = env[UPDATE_CHECK_OPT_OUT_ENV];
   if (optOut !== undefined && optOut !== '') return false;
-  if (deps.dryRun === true) return false;
 
   const minVersion = info.minVersion;
   if (!minVersion) return false;
@@ -72,8 +69,8 @@ function isBelowFloor(info: ServerVersionInfo, deps: VersionNoticeDeps): boolean
 
 /**
  * True when every gate passes and the running version is strictly below the
- * advertised floor. Gates mirror the update notice: opt-out env, JSON output,
- * dry-run, and non-TTY all suppress. Pure — no side effects, no process state.
+ * advertised floor. Gates mirror the update notice: opt-out env, JSON output
+ * and non-TTY all suppress. Pure — no side effects, no process state.
  */
 export function shouldWarnBelowFloor(
   info: ServerVersionInfo,
@@ -88,7 +85,7 @@ export function shouldWarnBelowFloor(
 /**
  * True when the below-floor state should be surfaced as a GitHub Actions
  * `::warning::` annotation: running under Actions (`GITHUB_ACTIONS=true`), not
- * opted out, not dry-run, and strictly below the floor. Deliberately NOT gated
+ * opted out, and strictly below the floor. Deliberately NOT gated
  * on TTY or `--output json` — an Actions job is never a TTY, and a workflow
  * command is parsed by the runner from either stream, so it can ride stderr
  * without touching a JSON envelope on stdout.

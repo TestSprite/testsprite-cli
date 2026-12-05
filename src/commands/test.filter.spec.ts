@@ -46,7 +46,7 @@ function harness() {
             name: 'default',
             url: 'https://app.example.com',
             isDefault: true,
-            authMode: 'account',
+            signIn: { mode: 'account', username: 'qa@example.com' },
           },
         ],
       };
@@ -95,7 +95,7 @@ function harness() {
     stderr: () => {},
     sleep: async () => {},
   };
-  const root = new Command('testsprite').option('--output <mode>', '', 'json').option('--dry-run');
+  const root = new Command('testsprite').option('--output <mode>', '', 'json');
   root.addCommand(createRunCommand(deps));
   root.addCommand(createCiCommand(deps));
   return {
@@ -125,7 +125,7 @@ describe('CLI name-filter validation', () => {
       async dryRun => {
         const h = harness();
         await expect(
-          h.run([...(dryRun ? ['--dry-run'] : []), ...args, '--filter', '']),
+          h.run([...args, '--filter', '', ...(dryRun ? ['--dry-run'] : [])]),
         ).rejects.toMatchObject({
           code: 'VALIDATION_ERROR',
           exitCode: 5,
@@ -146,36 +146,6 @@ describe('CLI name-filter validation', () => {
       });
       expect(h.fetchImpl).not.toHaveBeenCalled();
     });
-  });
-
-  it('previews a project title filter without substituting dry-run sample tests', async () => {
-    const h = harness();
-    await h.run([
-      '--dry-run',
-      'run',
-      '--project',
-      'project-1',
-      '--filter',
-      'new checkout',
-      '--wait',
-    ]);
-    const output = JSON.parse(h.stdout.join(''));
-    expect(output).toMatchObject({
-      dryRun: true,
-      runs: [],
-      results: [],
-      summary: { total: 0 },
-      filter: 'new checkout',
-      requests: [
-        { method: 'GET', path: '/api/cli/v1/tests?projectId=project-1' },
-        {
-          method: 'POST',
-          path: '/api/cli/v1/projects/project-1/runs',
-          body: { testIds: ['<matching-test-id>'] },
-        },
-      ],
-    });
-    expect(h.requests.some(row => row.method === 'POST' || row.path === '/tests')).toBe(false);
   });
 
   describe.each(batchCommands)('$name selection controls', ({ args, path }) => {

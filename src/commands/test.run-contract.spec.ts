@@ -33,6 +33,11 @@ function harness(answer: (path: URL, init?: RequestInit) => Response | Promise<R
       stdout: (line: string) => stdout.push(line),
       stderr: (line: string) => stderr.push(line),
       sleep: async (_ms: number): Promise<void> => undefined,
+      // A `--target-url` preview is up: its host resolves publicly and answers 200.
+      targetUrlProbeDeps: {
+        dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+        fetchImpl: (async () => new Response(null, { status: 200 })) as typeof fetch,
+      },
       fetchImpl: async (input: string | URL | Request, init?: RequestInit) => {
         const url = new URL(String(input));
         calls.push(`${init?.method ?? 'GET'} ${url.pathname}`);
@@ -49,7 +54,7 @@ const run = (status: string, cancelled = false) => ({
   created: '2026-11-15T00:00:00Z',
   modified: '2026-11-15T00:00:00Z',
   targetUrl: null,
-  dashboardUrl: null,
+  portalUrl: null,
 });
 
 describe('whole-run command contract', () => {
@@ -491,7 +496,6 @@ describe('project target override capability', () => {
           wait: false,
           projectId: 'p1',
           targetUrl: 'https://preview.example.com',
-          skipPreflight: true,
         },
         h.deps,
       );
@@ -519,7 +523,6 @@ describe('project target override capability', () => {
           wait: false,
           projectId: 'p1',
           targetUrl: 'https://preview.example.com',
-          skipPreflight: true,
         },
         h.deps,
       ),

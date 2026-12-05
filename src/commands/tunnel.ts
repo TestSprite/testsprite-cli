@@ -25,7 +25,6 @@ import { resolveProfileName } from '../lib/config.js';
 import type { CommonOptions, HttpClientFactory } from '../lib/client-factory.js';
 import {
   createHttpClientFactory,
-  emitDryRunBanner,
   makeHttpClient,
   parseRequestTimeoutFlag,
   resolveRequestTimeoutMs,
@@ -119,7 +118,7 @@ function makeClient(
   return makeHttpClient(opts, {
     env: deps.env,
     credentialsPath: deps.credentialsPath,
-    fetchImpl: opts.dryRun ? undefined : deps.fetchImpl,
+    fetchImpl: deps.fetchImpl,
     stderr: deps.stderr,
     shutdownSignal,
   });
@@ -294,26 +293,6 @@ export async function runTunnelStart(
   const stderr = stderrOf(deps);
   const out = makeOutput(opts.output, deps);
 
-  if (opts.dryRun) {
-    emitDryRunBanner(stderr);
-    out.print(
-      {
-        method: 'POST',
-        path: '/api/cli/v1/tunnel',
-        ...(opts.ttlSeconds !== undefined ? { body: { ttlSeconds: opts.ttlSeconds } } : {}),
-        thenHold: 'until interrupted',
-        thenDelete: '/api/cli/v1/tunnel/<client-id>',
-      },
-      () =>
-        [
-          'POST   /api/cli/v1/tunnel',
-          'hold   until interrupted (Ctrl-C)',
-          'DELETE /api/cli/v1/tunnel/<client-id>',
-        ].join('\n'),
-    );
-    return;
-  }
-
   const requestTimeoutMs = resolveRequestTimeoutMs(opts, deps.env ?? process.env);
   const clientOpts = { ...opts, requestTimeoutMs };
   const shutdown = deps.shutdown ?? globalShutdown;
@@ -479,16 +458,6 @@ export async function runTunnelStatus(
 ): Promise<TunnelStatusResponse> {
   assertTunnelClientId(opts.clientId);
   const out = makeOutput(opts.output, deps);
-  if (opts.dryRun) {
-    emitDryRunBanner(stderrOf(deps));
-    const sample: TunnelStatusResponse = {
-      clientId: opts.clientId,
-      status: 'online',
-      expiresAt: '2026-01-01T00:00:00.000Z',
-    };
-    out.print(sample, () => renderStatus(sample));
-    return sample;
-  }
   const status = await makeClient(opts, deps).getTunnelStatus(opts.clientId);
   out.print(status, data => renderStatus(data as TunnelStatusResponse));
   return status;
@@ -629,7 +598,7 @@ export async function runTunnelStop(opts: TunnelStopOptions, deps: TunnelDeps = 
     });
   }
   if (opts.all) {
-    if (!opts.confirm && !opts.dryRun) {
+    if (!opts.confirm) {
       throw ApiError.fromEnvelope({
         error: {
           code: 'VALIDATION_ERROR',
@@ -641,23 +610,8 @@ export async function runTunnelStop(opts: TunnelStopOptions, deps: TunnelDeps = 
         },
       });
     }
-    if (opts.dryRun) {
-      stderrOf(deps)(
-        "[dry-run] WARNING: the preview below uses sample data and does NOT reflect the real tunnels on this account. Run 'testsprite tunnel list' to see them.",
-      );
-    }
     const response = await listTunnelsForAccount(opts, deps);
     const out = makeOutput(opts.output, deps);
-    if (opts.dryRun) {
-      const requests = response.tunnels.map(item => ({
-        method: 'DELETE',
-        path: `/api/cli/v1/tunnel/${item.clientId}`,
-      }));
-      out.print({ requests }, () =>
-        requests.map(item => `${item.method} ${terminalSafeLine(item.path)}`).join('\n'),
-      );
-      return;
-    }
     if (response.tunnels.length === 0) {
       out.print(
         { results: [], summary: { total: 0, stopped: 0, failed: 0 } },
@@ -713,14 +667,6 @@ export async function runTunnelStop(opts: TunnelStopOptions, deps: TunnelDeps = 
   }
   assertTunnelClientId(opts.clientId!);
   const out = makeOutput(opts.output, deps);
-  if (opts.dryRun) {
-    emitDryRunBanner(stderrOf(deps));
-    out.print(
-      { method: 'DELETE', path: `/api/cli/v1/tunnel/${opts.clientId}` },
-      () => `DELETE /api/cli/v1/tunnel/${opts.clientId}`,
-    );
-    return;
-  }
   await makeClient(opts, deps).deleteTunnel(opts.clientId!);
   out.print(
     { clientId: opts.clientId, deleted: true },
@@ -827,8 +773,7 @@ export function createTunnelCommand(deps: TunnelDeps = {}): Command {
       '\nStopping one that is already gone succeeds. Revoking the credential\n' +
         'also makes a running `tunnel start` exit within ~15 s.\n' +
         'A run that automatically opened this tunnel loses access to its environment when you stop it.\n' +
-        'Stopping all requires --confirm and also revokes tunnels used by other terminals and CI jobs;\n' +
-        '--dry-run previews sample ids without it.\n' +
+        'Stopping all requires --confirm and also revokes tunnels used by other terminals and CI jobs.\n' +
         '\nExit codes:\n' +
         '  0  stopped (or already absent), including an empty --all result\n' +
         '  1  at least one tunnel could not be stopped\n' +
@@ -869,7 +814,6 @@ function resolveCommonOptions(command: Command, env?: NodeJS.ProcessEnv): Common
     endpointUrl: globals.endpointUrl,
     debug: globals.debug ?? false,
     verbose: globals.verbose ?? false,
-    dryRun: globals.dryRun ?? false,
     requestTimeoutMs: parseRequestTimeoutFlag(globals.requestTimeout),
   };
 }

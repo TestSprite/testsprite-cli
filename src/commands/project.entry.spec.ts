@@ -1,8 +1,15 @@
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const BIN = fileURLToPath(new URL('../../dist/index.js', import.meta.url));
+// `project create` remembers the project in the folder it runs in; a folder of
+// this test's own keeps that out of the repository root, where the suites that
+// take their project from the folder would find it.
+const CWD = mkdtempSync(join(tmpdir(), 'project-entry-'));
 
 // Intercept only external I/O in the real entry process. No socket or backend is needed.
 const PRELOAD = `
@@ -25,6 +32,7 @@ function run(flags: string[], command = ['project', 'create', '--name', 'Local a
     process.execPath,
     ['--import', `data:text/javascript,${encodeURIComponent(PRELOAD)}`, BIN, ...command, ...flags],
     {
+      cwd: CWD,
       encoding: 'utf8',
       timeout: 10_000,
       env: {
@@ -84,7 +92,7 @@ describe('validation errors and telemetry through the CLI entry', { timeout: 20_
     ['create', ['--type', 'frontend', '--name', 'Shop']],
     ['update', ['project_local']],
   ])('never echoes a secret handed to the removed --password flag on project %s', (name, base) => {
-    for (const extra of [[], ['--output', 'json'], ['--dry-run']]) {
+    for (const extra of [[], ['--output', 'json']]) {
       for (const flag of [
         ['--password=SECRET-ENTRY-DO-NOT-PRINT'],
         ['--password', 'SECRET-ENTRY-DO-NOT-PRINT'],

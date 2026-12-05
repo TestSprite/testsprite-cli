@@ -1,7 +1,5 @@
-import { randomUUID } from 'node:crypto';
 import { Command } from 'commander';
 import {
-  emitDryRunBanner,
   makeHttpClient,
   parseRequestTimeoutFlag,
   type CommonOptions as FactoryCommonOptions,
@@ -15,10 +13,14 @@ import type { FetchImpl, HttpClient } from '../lib/http.js';
 import { type ShutdownHandle } from '../lib/interrupt.js';
 import { type LocalPortProbeDeps } from '../lib/local-target.js';
 import { GLOBAL_OPTS_HINT, Output, resolveOutputMode, type OutputMode } from '../lib/output.js';
+import {
+  previewRequest,
+  renderProjectDeleteImpact,
+  type ProjectDeleteImpact,
+} from '../lib/preview.js';
 import { CLI_PROJECT_LIST_SCHEMA, CLI_PROJECT_SCHEMA } from '../lib/response-schemas.js';
 import { terminalWidth } from '../lib/ticker.js';
 import { renderTextTable, resolveTextColumns, type TextTableColumn } from '../lib/text-table.js';
-import { assertIdempotencyKey } from '../lib/validate.js';
 import {
   fetchSinglePage,
   paginate,
@@ -236,7 +238,6 @@ interface CreateOptions extends CommonOptions {
   name: string;
   instruction?: string;
   testIdAttributes?: string[];
-  idempotencyKey?: string;
 }
 
 export async function runCreate(
@@ -246,11 +247,6 @@ export async function runCreate(
   const out = makeOutput(opts.output, deps);
   const stderr = terminalSafeWriter(deps.stderr);
 
-  // P1-2: validate idempotency key before sending as an HTTP header.
-  // Non-ASCII chars cause a ByteString TypeError at the transport layer
-  // (exit 10 UNAVAILABLE) — fail fast with a clear exit 5 instead.
-  assertIdempotencyKey(opts.idempotencyKey);
-
   // P1-3: client-side length checks matching server limits.
   // Whitespace-only / empty rejection: a truthy `--name "   "` otherwise
   // creates a blank-named project on the backend.
@@ -259,42 +255,6 @@ export async function runCreate(
   }
   if (opts.name.length > 200) {
     throw localValidationError('--name must be at most 200 characters');
-  }
-
-  if (opts.dryRun) {
-    // This path returns without making any dry-run request, so emit the
-    // banner here — otherwise the canned sample can be mistaken for a live
-    // response.
-    emitDryRunBanner(stderr);
-    const idempotencyKey = opts.idempotencyKey ?? `cli-proj-create-${randomUUID()}`;
-    // P2-6: gate idempotency-key output behind --verbose/--debug/json. Suppress
-    // in plain text interactive mode to reduce noise; still available for
-    // automation and retry flows.
-    if (
-      opts.idempotencyKey === undefined &&
-      (opts.output === 'json' || opts.verbose || opts.debug)
-    ) {
-      stderr(`idempotency-key: ${idempotencyKey}`);
-    }
-    // Teach both id field names — `projectId` is the field the
-    // live backend actually sends; `id` is kept so this sample still matches
-    // callers written against the pre-fix shape.
-    const sample: CliCreateProjectResponse = {
-      projectId: 'p_dryrun_2026',
-      id: 'p_dryrun_2026',
-      type: opts.type,
-      name: opts.name,
-      createdFrom: 'cli',
-      createdAt: '2026-05-16T00:00:00.000Z',
-      updatedAt: '2026-05-16T00:00:00.000Z',
-    };
-    out.print(sample, data => renderCreateProjectText(data as CliCreateProjectResponse));
-    return sample;
-  }
-
-  const idempotencyKey = opts.idempotencyKey ?? `cli-proj-create-${randomUUID()}`;
-  if (opts.idempotencyKey === undefined && (opts.output === 'json' || opts.verbose || opts.debug)) {
-    stderr(`idempotency-key: ${idempotencyKey}`);
   }
 
   const body: CliCreateProjectRequest = {
@@ -309,7 +269,6 @@ export async function runCreate(
   try {
     rawCreated = await client.post<CliCreateProjectResponse>('/projects', {
       body,
-      headers: { 'idempotency-key': idempotencyKey },
     });
   } catch (err) {
     throw translateUnsupportedTestIdAttributes(err, body.testIdAttributes !== undefined);
@@ -326,10 +285,9 @@ export async function runCreate(
   out.print(created, data => renderCreateProjectText(data as CliCreateProjectResponse));
 
   // A new project has no environment and no tests yet; one hint names both
-  // steps. Text mode only: a JSON caller already holds the id, and --dry-run
-  // returned above with a canned one.
+  // steps. Text mode only: a JSON caller already holds the id.
   if (opts.output !== 'json' && resolvedId !== undefined) {
-    stderr(firstSuiteNextSteps(resolvedId, opts.type));
+    stderr(firstSuiteNextSteps(opts.type));
   }
 
   return created;
@@ -369,7 +327,6 @@ interface UpdateOptions extends CommonOptions {
   /** Ordered test-id attribute list; `clearTestIdAttributes` sends `null` to unset. */
   testIdAttributes?: string[];
   clearTestIdAttributes?: boolean;
-  idempotencyKey?: string;
 }
 
 export async function runUpdate(
@@ -377,10 +334,6 @@ export async function runUpdate(
   deps: ProjectDeps = {},
 ): Promise<CliUpdateProjectResponse> {
   const out = makeOutput(opts.output, deps);
-  const stderr = terminalSafeWriter(deps.stderr);
-
-  // P1-2: validate idempotency key before sending as an HTTP header.
-  assertIdempotencyKey(opts.idempotencyKey);
 
   // P1-3: client-side length checks matching server limits.
   // Reject a whitespace-only `--name` on update too (parity with create); name
@@ -411,34 +364,6 @@ export async function runUpdate(
     );
   }
 
-  if (opts.dryRun) {
-    // Emit the banner here (this path returns before makeClient() does).
-    emitDryRunBanner(stderr);
-    const idempotencyKey = opts.idempotencyKey ?? `cli-proj-update-${randomUUID()}`;
-    if (
-      opts.idempotencyKey === undefined &&
-      (opts.output === 'json' || opts.verbose || opts.debug)
-    ) {
-      stderr(`idempotency-key: ${idempotencyKey}`);
-    }
-    // Teach both id field names — `projectId` is the field the
-    // live backend actually sends; `id` is kept so this sample still matches
-    // callers written against the pre-fix shape.
-    const sample: CliUpdateProjectResponse = {
-      projectId: opts.projectId,
-      id: opts.projectId,
-      updatedFields: presentFieldNames,
-      updatedAt: '2026-05-16T00:00:00.000Z',
-    };
-    out.print(sample, data => renderUpdateText(data as CliUpdateProjectResponse));
-    return sample;
-  }
-
-  const idempotencyKey = opts.idempotencyKey ?? `cli-proj-update-${randomUUID()}`;
-  if (opts.idempotencyKey === undefined && (opts.output === 'json' || opts.verbose || opts.debug)) {
-    stderr(`idempotency-key: ${idempotencyKey}`);
-  }
-
   const bodyFields: Record<string, string | string[] | null | undefined> = {
     name: opts.name,
     instruction: opts.instruction,
@@ -455,7 +380,6 @@ export async function runUpdate(
       `/projects/${encodeURIComponent(opts.projectId)}`,
       {
         body,
-        headers: { 'idempotency-key': idempotencyKey },
       },
     );
   } catch (err) {
@@ -487,10 +411,8 @@ export interface CliDeleteProjectResponse {
 
 interface DeleteOptions extends CommonOptions {
   projectId: string;
-  /** Hard gate — required (unless `--dry-run` is set). No interactive prompts. */
+  /** Hard gate — required. No interactive prompts. */
   confirm: boolean;
-  /** Caller-supplied idempotency token; UUIDv4 minted client-side if absent. */
-  idempotencyKey?: string;
 }
 
 /**
@@ -501,7 +423,7 @@ interface DeleteOptions extends CommonOptions {
  * frontend/backend sub-projects, all their tests, and backend fixtures —
  * matching the Portal's own delete behavior. There is no restore window.
  *
- * **`--confirm` is required** (unless `--dry-run`). Without either, the CLI
+ * **`--confirm` is required.** Without it, the CLI
  * exits 5 `VALIDATION_ERROR` with a typed envelope explaining the convention.
  * The CLI never prompts interactively (CI-friendly contract). Re-delete on an already-deleted (or missing) project returns 404 from
  * the server; the CLI surfaces the envelope as-is (exit 4), no client branching.
@@ -510,9 +432,7 @@ export async function runDelete(
   opts: DeleteOptions,
   deps: ProjectDeps = {},
 ): Promise<CliDeleteProjectResponse> {
-  assertIdempotencyKey(opts.idempotencyKey);
-
-  if (!opts.confirm && !opts.dryRun) {
+  if (!opts.confirm) {
     throw ApiError.fromEnvelope({
       error: {
         code: 'VALIDATION_ERROR',
@@ -521,30 +441,40 @@ export async function runDelete(
           'This permanently deletes the project and everything under it — its ' +
           'sub-projects, all their tests, and backend fixtures (no restore window). ' +
           'The CLI convention is explicit confirmation for destructive operations. ' +
-          'Re-run with --confirm. (--dry-run also works without --confirm.)',
+          'Re-run with --confirm. To see what it would delete first: --dry-run.',
         requestId: 'local',
         details: { field: 'confirm', reason: 'required for destructive operation' },
       },
     });
   }
 
-  const idempotencyKey = opts.idempotencyKey ?? `cli-delete-${randomUUID()}`;
-  if (opts.idempotencyKey === undefined && (opts.output === 'json' || opts.verbose || opts.debug)) {
-    const stderr = terminalSafeWriter(deps.stderr);
-    stderr(`idempotency-key: ${idempotencyKey}`);
-  }
-
   const client = makeClient(opts, deps);
   const out = makeOutput(opts.output, deps);
   const response = await client.delete<CliDeleteProjectResponse>(
     `/projects/${encodeURIComponent(opts.projectId)}`,
-    {
-      headers: { 'idempotency-key': idempotencyKey },
-    },
   );
 
   out.print(response, data => renderDeleteText(data as CliDeleteProjectResponse));
   return response;
+}
+
+/**
+ * `project delete <project-id> --dry-run`: what the delete would remove, read
+ * from the server. Nothing is deleted, so it asks for no `--confirm`.
+ */
+export async function runDeletePreview(
+  opts: CommonOptions & { projectId: string },
+  deps: ProjectDeps = {},
+): Promise<ProjectDeleteImpact> {
+  const impact = await previewRequest('project delete', () =>
+    makeClient(opts, deps).get<ProjectDeleteImpact>(
+      `/projects/${encodeURIComponent(opts.projectId)}/delete-impact`,
+    ),
+  );
+  makeOutput(opts.output, deps).print({ dryRun: true, ...impact }, () =>
+    renderProjectDeleteImpact(impact),
+  );
+  return impact;
 }
 
 export function createProjectCommand(deps: ProjectDeps = {}): Command {
@@ -614,10 +544,6 @@ export function createProjectCommand(deps: ProjectDeps = {}): Command {
       'comma-separated DOM attributes the engine should prefer as locators, highest priority first ' +
         '(e.g. data-element,data-testid). Unique values are exported as page.locator(\'[attr="…"]\').',
     )
-    .option(
-      '--idempotency-key <token>',
-      'opaque idempotency token. Defaults to a UUIDv4 minted per invocation.',
-    )
     .addHelpText('after', GLOBAL_OPTS_HINT)
     .action(async (cmdOpts: CreateFlagOpts, command: Command) => {
       if (!cmdOpts.type) throw localValidationError('--type is required (frontend|backend)');
@@ -637,14 +563,13 @@ export function createProjectCommand(deps: ProjectDeps = {}): Command {
             cmdOpts.testIdAttributes !== undefined
               ? parseTestIdAttributesFlag(cmdOpts.testIdAttributes, 'test-id-attributes')
               : undefined,
-          idempotencyKey: cmdOpts.idempotencyKey,
         },
         deps,
       );
       // The project just made is the one the next agent command here works on
       // (`plan` without --project), as a plan started here makes its project
-      // this folder's. --dry-run made none.
-      if (!common.dryRun && created.projectId) rememberCreated(created.projectId, deps);
+      // this folder's.
+      if (created.projectId) rememberCreated(created.projectId, deps);
     });
 
   project
@@ -662,10 +587,6 @@ export function createProjectCommand(deps: ProjectDeps = {}): Command {
       'remove the test-id attribute list (engine falls back to data-testid)',
       false,
     )
-    .option(
-      '--idempotency-key <token>',
-      'opaque idempotency token. Defaults to a UUIDv4 minted per invocation.',
-    )
     .addHelpText('after', GLOBAL_OPTS_HINT)
     .action(async (projectId: string, cmdOpts: UpdateFlagOpts, command: Command) => {
       await runUpdate(
@@ -679,7 +600,6 @@ export function createProjectCommand(deps: ProjectDeps = {}): Command {
               ? parseTestIdAttributesFlag(cmdOpts.testIdAttributes, 'test-id-attributes')
               : undefined,
           clearTestIdAttributes: cmdOpts.clearTestIdAttributes,
-          idempotencyKey: cmdOpts.idempotencyKey,
         },
         deps,
       );
@@ -691,6 +611,7 @@ export function createProjectCommand(deps: ProjectDeps = {}): Command {
     .description(
       'Permanently delete a project and everything under it (sub-projects,\n' +
         'their tests, and backend fixtures). Requires --confirm.\n' +
+        '--dry-run lists what would be deleted with it, and deletes nothing.\n' +
         '\nExit codes:\n' +
         '  0  success\n' +
         '  3  auth error\n' +
@@ -699,17 +620,21 @@ export function createProjectCommand(deps: ProjectDeps = {}): Command {
     )
     .option('--confirm', 'required: explicit confirmation for the destructive operation', false)
     .option(
-      '--idempotency-key <token>',
-      'opaque idempotency token. Defaults to a UUIDv4 minted per invocation.',
+      '--dry-run',
+      'List what would be deleted with the project (tests, environments, schedules, test-list entries, runs in flight) and delete nothing',
     )
     .addHelpText('after', GLOBAL_OPTS_HINT)
     .action(async (projectId: string, cmdOpts: DeleteFlagOpts, command: Command) => {
+      const common = resolveCommonOptions(command, deps.env);
+      if (cmdOpts.dryRun) {
+        await runDeletePreview({ ...common, projectId }, deps);
+        return;
+      }
       await runDelete(
         {
-          ...resolveCommonOptions(command, deps.env),
+          ...common,
           projectId,
           confirm: cmdOpts.confirm === true,
-          idempotencyKey: cmdOpts.idempotencyKey,
         },
         deps,
       );
@@ -735,7 +660,6 @@ interface CreateFlagOpts {
   name?: string;
   instruction?: string;
   testIdAttributes?: string;
-  idempotencyKey?: string;
 }
 
 interface UpdateFlagOpts {
@@ -743,12 +667,11 @@ interface UpdateFlagOpts {
   instruction?: string;
   testIdAttributes?: string;
   clearTestIdAttributes?: boolean;
-  idempotencyKey?: string;
 }
 
 interface DeleteFlagOpts {
   confirm?: boolean;
-  idempotencyKey?: string;
+  dryRun?: boolean;
 }
 
 function parseFlag(raw: string | undefined, flagName: string): number | undefined {
@@ -788,7 +711,6 @@ function resolveCommonOptions(command: Command, env?: NodeJS.ProcessEnv): Common
     endpointUrl: globals.endpointUrl,
     debug: globals.debug ?? false,
     verbose: globals.verbose ?? false,
-    dryRun: globals.dryRun ?? false,
     requestTimeoutMs: parseRequestTimeoutFlag(globals.requestTimeout),
   };
 }
@@ -919,7 +841,7 @@ function renderProjectText(p: CliProject): string {
   if ('environmentCount' in p) {
     const count = p.environmentCount;
     lines.push(
-      `envs:        ${count}${count !== undefined && count > 0 ? ` (list with: testsprite project env list ${terminalSafeLine(p.id)})` : ''}`,
+      `envs:        ${count}${count !== undefined && count > 0 ? ` (list with: testsprite project env list --project ${terminalSafeLine(p.id)})` : ''}`,
     );
   }
   // Presence-keyed: older backends don't report the field at all.

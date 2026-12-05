@@ -164,7 +164,7 @@ describe('a trace this CLI wrote itself is not evidence', () => {
     expect(detectedTargets('.', repo(['AGENTS.md']))).toEqual([]);
   });
 
-  it('ignores the .bak sibling `agent install --force` leaves behind', () => {
+  it('ignores the .bak sibling `skills install --force` leaves behind', () => {
     // One forced reinstall would otherwise make that target permanently
     // detected from its own backup — the same self-reinforcement, one file over.
     const ours = DEFAULT_SKILLS.map(s => pathFor('claude', s));

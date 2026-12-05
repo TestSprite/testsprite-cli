@@ -11,13 +11,7 @@ import type { FetchImpl, HttpClient } from '../lib/http.js';
 import { historyRetentionNote } from '../lib/history-retention.js';
 import { GLOBAL_OPTS_HINT, Output } from '../lib/output.js';
 import { resultApi } from '../lib/result/api.js';
-import {
-  hasFailedStep,
-  planEvidence,
-  RESULT_FILE,
-  writeEvidence,
-  type WrittenEvidence,
-} from '../lib/result/evidence.js';
+import { hasFailedStep, writeEvidence, type WrittenEvidence } from '../lib/result/evidence.js';
 import { renderEvidence, renderResultDetail, renderResultList } from '../lib/result/render.js';
 import { ALL_RESULT_STATUSES, type ResultDetail, type ResultList } from '../lib/result/types.js';
 import { terminalSafeWriter } from '../lib/terminal-text.js';
@@ -185,12 +179,6 @@ async function runResultGet(
     output.print(detail, data => renderResultDetail(data as ResultDetail));
     return detail;
   }
-  if (opts.dryRun) {
-    const planned = planEvidence(detail, flags.failedOnly).map(({ file }) => file);
-    const preview: WrittenEvidence = { dir, written: [...planned, RESULT_FILE], failed: [] };
-    output.print(preview, data => renderEvidence(data as WrittenEvidence, true));
-    return detail;
-  }
   // Downloads go straight to storage with the bare fetch: the signed link is
   // the credential, and the API key stays with the API.
   const evidence = await writeEvidence(detail, {
@@ -299,8 +287,7 @@ function makeClient(opts: CommonOptions, deps: ResultDeps): HttpClient {
   return makeHttpClient(opts, {
     env: deps.env,
     credentialsPath: deps.credentialsPath,
-    // A dry run answers from the canned samples, never from an injected fetch.
-    fetchImpl: opts.dryRun ? undefined : deps.fetchImpl,
+    fetchImpl: deps.fetchImpl,
     stderr: deps.stderr,
   });
 }

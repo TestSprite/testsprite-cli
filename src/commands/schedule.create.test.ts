@@ -329,6 +329,47 @@ describe('runCreate — request', () => {
     });
   });
 
+  it.each([
+    ['gets no answer', 'transport', 'could not confirm that it was removed', true],
+    ['is answered 500', 500, 'could not confirm that it was removed', true],
+    ['is refused with 403', 403, 'could not remove it', false],
+  ] as const)(
+    'old server drops --env on create: a rollback delete that %s',
+    async (_label, outcome, phrase, pointsAtList) => {
+      const { credentialsPath } = makeCreds();
+      let deletes = 0;
+      const fetchImpl = makeFetch((_url, init) => {
+        if ((init.method ?? 'GET') === 'GET') return { body: { schedules: [] } };
+        if ((init.method ?? 'GET') === 'DELETE') {
+          deletes++;
+          if (outcome === 'transport') throw new Error('ECONNRESET');
+          return {
+            status: outcome,
+            body: {
+              error: {
+                code: outcome === 403 ? 'AUTH_FORBIDDEN' : 'INTERNAL',
+                message: 'boom',
+                requestId: 'r1',
+              },
+            },
+          };
+        }
+        return { body: { scheduleId: 'sch_new' } };
+      });
+      const err = (await runCreate(
+        { ...VALID, env: 'staging' },
+        { credentialsPath, fetchImpl, ...sink },
+      ).catch((e: unknown) => e)) as { exitCode: number; message: string; nextAction: string };
+      expect(err.exitCode).toBe(7);
+      const text = `${err.message} ${err.nextAction}`;
+      expect(text).toContain(phrase);
+      expect(text).toContain('testsprite schedule delete sch_new --confirm');
+      expect(text.includes('testsprite schedule list')).toBe(pointsAtList);
+      // The delete is sent once.
+      expect(deletes).toBe(1);
+    },
+  );
+
   it('unknown env shows available names', async () => {
     const { credentialsPath } = makeCreds();
     const bodies: Array<Record<string, unknown>> = [];
@@ -379,21 +420,12 @@ describe('runCreate — request', () => {
     });
   });
 
-  it('sends an idempotency key, and reuses a supplied one verbatim', async () => {
+  it('sends no idempotency key', async () => {
     const { credentialsPath } = makeCreds();
 
     const generated = capturing();
     await runCreate(VALID, { credentialsPath, fetchImpl: generated.fetchImpl, ...sink });
-    expect(new Headers(postOf(generated.calls).init.headers).get('idempotency-key')).toBeTruthy();
-
-    const supplied = capturing();
-    await runCreate(
-      { ...VALID, idempotencyKey: 'my-key-1' },
-      { credentialsPath, fetchImpl: supplied.fetchImpl, ...sink },
-    );
-    expect(new Headers(postOf(supplied.calls).init.headers).get('idempotency-key')).toBe(
-      'my-key-1',
-    );
+    expect(new Headers(postOf(generated.calls).init.headers).get('idempotency-key')).toBeNull();
   });
 
   it('omits optional fields it was not given', async () => {
@@ -553,164 +585,5 @@ describe('runCreate — frequency advisory', () => {
     );
 
     expect(stderr.join('\n')).toContain('~30 time(s)/month');
-  });
-});
-
-describe('runCreate — dry run', () => {
-  it('returns a sample without sending any request', async () => {
-    const { credentialsPath } = makeCreds();
-    const urls: string[] = [];
-    const fetchImpl = makeFetch(url => {
-      urls.push(url);
-      return { body: {} };
-    });
-
-    const result = await runCreate(
-      { ...VALID, dryRun: true },
-      { credentialsPath, fetchImpl, ...sink },
-    );
-
-    expect(result.scheduleId).toContain('dryrun');
-    expect(urls).toEqual([]);
-  });
-
-  it('exercises the cost advisory offline', async () => {
-    // The one new output line of this command; without a figure in the sample
-    // it would only ever be seen against a real backend.
-    const { credentialsPath } = makeCreds();
-
-    const stderr: string[] = [];
-    const result = await runCreate(
-      { ...VALID, dryRun: true },
-      { credentialsPath, fetchImpl: noNetwork(), stdout: () => {}, stderr: l => stderr.push(l) },
-    );
-
-    expect(result.estimatedCreditsPerRun).toBe(5);
-    expect(stderr.join('\n')).toContain('~5 credits/run, ~152 credits/month');
-  });
-
-  it('still validates before short-circuiting', async () => {
-    const { credentialsPath } = makeCreds();
-    await expect(
-      runCreate(
-        { ...VALID, dryRun: true, name: undefined },
-        { credentialsPath, fetchImpl: noNetwork(), ...sink },
-      ),
-    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
-  });
-});
-
-describe('runCreate — server-supplied cost estimate', () => {
-  it('prints the per-run price and the monthly total it implies, to stderr', async () => {
-    const { credentialsPath } = makeCreds();
-    const fetchImpl = makeFetch(() => ({
-      body: { scheduleId: 'sch_new', estimatedCreditsPerRun: 5 },
-    }));
-
-    const stdout: string[] = [];
-    const stderr: string[] = [];
-    await runCreate(VALID, {
-      credentialsPath,
-      fetchImpl,
-      stdout: l => stdout.push(l),
-      stderr: l => stderr.push(l),
-    });
-
-    // Daily, so ~30.4 runs a month at 5 credits each.
-    expect(stderr.join('\n')).toContain('~5 credits/run, ~152 credits/month');
-    expect(stdout.join('\n')).not.toContain('credits/run');
-    expect(() => JSON.parse(stdout.join('\n'))).not.toThrow();
-  });
-
-  it('scales the monthly total with the cron, not with a fixed run count', async () => {
-    const { credentialsPath } = makeCreds();
-    const fetchImpl = makeFetch(() => ({
-      body: { scheduleId: 'sch_new', estimatedCreditsPerRun: 5 },
-    }));
-
-    const stderr: string[] = [];
-    await runCreate(
-      { ...VALID, cron: '0 * * * *' },
-      { credentialsPath, fetchImpl, stdout: () => {}, stderr: l => stderr.push(l) },
-    );
-
-    // Hourly is 730 runs a month, not the 30 a daily cron gets.
-    expect(stderr.join('\n')).toContain('~5 credits/run, ~3650 credits/month');
-  });
-
-  it('keeps a sub-credit price legible instead of rounding it to zero', async () => {
-    const { credentialsPath } = makeCreds();
-    const fetchImpl = makeFetch(() => ({
-      body: { scheduleId: 'sch_new', estimatedCreditsPerRun: 0.2 },
-    }));
-
-    const stderr: string[] = [];
-    await runCreate(VALID, {
-      credentialsPath,
-      fetchImpl,
-      stdout: () => {},
-      stderr: l => stderr.push(l),
-    });
-
-    expect(stderr.join('\n')).toContain('~0.2 credits/run, ~6 credits/month');
-  });
-
-  it('states the per-run price alone for a cron it cannot read', async () => {
-    const { credentialsPath } = makeCreds();
-    const fetchImpl = makeFetch(() => ({
-      body: { scheduleId: 'sch_new', estimatedCreditsPerRun: 5 },
-    }));
-
-    const stderr: string[] = [];
-    await runCreate(
-      { ...VALID, cron: '0 3 * * MON#2' },
-      { credentialsPath, fetchImpl, stdout: () => {}, stderr: l => stderr.push(l) },
-    );
-
-    const text = stderr.join('\n');
-    expect(text).toContain('~5 credits/run,');
-    expect(text).not.toContain('credits/month');
-  });
-
-  it('says nothing about cost when the API could not determine one', async () => {
-    const { credentialsPath } = makeCreds();
-
-    for (const body of [
-      { scheduleId: 'sch_new', estimatedCreditsPerRun: null },
-      { scheduleId: 'sch_new' }, // field absent
-    ]) {
-      const stderr: string[] = [];
-      await runCreate(VALID, {
-        credentialsPath,
-        fetchImpl: makeFetch(() => ({ body })),
-        stdout: () => {},
-        stderr: l => stderr.push(l),
-      });
-      expect(stderr.join('\n')).not.toContain('credits/');
-    }
-  });
-
-  it('passes the figure through on --output json', async () => {
-    const { credentialsPath } = makeCreds();
-    const fetchImpl = makeFetch(() => ({
-      body: { scheduleId: 'sch_new', estimatedCreditsPerRun: 73000 },
-    }));
-
-    const result = await runCreate(VALID, { credentialsPath, fetchImpl, ...sink });
-    expect(result.estimatedCreditsPerRun).toBe(73000);
-  });
-
-  it('never prices a run itself', async () => {
-    // The rates and the case count are both server-side; a number invented here
-    // would be derived from neither.
-    const { credentialsPath } = makeCreds();
-    const stderr: string[] = [];
-    await runCreate(VALID, {
-      credentialsPath,
-      fetchImpl: makeFetch(() => ({ body: { scheduleId: 'sch_new' } })),
-      stdout: () => {},
-      stderr: l => stderr.push(l),
-    });
-    expect(stderr.join('\n')).not.toMatch(/\d+(\.\d+)?\s*credits/);
   });
 });

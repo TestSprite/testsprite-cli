@@ -63,8 +63,8 @@ export interface CliTestListRunAccepted {
   runId?: string;
   enqueuedAt: string;
   testTitle?: string | null;
-  dashboardUrl?: string | null;
-  executionUrl?: string | null;
+  /** This result's page in the Portal, server-built; null or absent means no link. */
+  portalUrl?: string | null;
 }
 
 /**

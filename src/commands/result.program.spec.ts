@@ -1,4 +1,5 @@
 import { projectRun, runListing } from '../../test/helpers/project-run.js';
+import { findSample } from '../../test/helpers/api-samples.js';
 import { resultLine } from '../../test/helpers/result-list.js';
 /**
  * `result list` and `result get` through the real program, in process: the
@@ -15,7 +16,8 @@ import { resultLine } from '../../test/helpers/result-list.js';
  * terminal escape sequences, as text and as JSON.
  */
 
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -60,16 +62,18 @@ const VALUE_OF = new Map([
   ['<result-id>', 'res_hint'],
   ['<test-id>', 'test_hint'],
   ['<run-id>', 'run_hint'],
-  ['<dir>', 'evidence'],
+  ['<dir>', join(mkdtempSync(join(tmpdir(), 'result-hint-')), 'evidence')],
 ]);
 
 /**
- * Every hint shape the CLI prints, and the exit code its dry run ends with.
- * A dry run of the `--out` shape lists what it would write, and writes nothing.
+ * Every hint shape the CLI prints, and the exit code it ends with against a
+ * backend that answers the API reads only. The `--out` shape parses and reads
+ * its result; the evidence links are storage, which nothing here serves, so
+ * its downloads fail (exit 10).
  */
 const SHAPES: Record<string, number> = {
   'result get <result-id>': 0,
-  'result get <result-id> --out <dir>': 0,
+  'result get <result-id> --out <dir>': 10,
   'result list --test <test-id>': 0,
   'result list --run <run-id>': 0,
   // What an owned tunnel cancelled: the read the tunnel hints name.
@@ -153,10 +157,10 @@ const originalArgv = process.argv;
 const originalExitCode = process.exitCode;
 let stdout = '';
 let stderr = '';
-/** A backend that fails every request: a dry run must send none. */
+/** A backend that fails every request, for a test that names its own answers. */
 const refusingFetch = () =>
   vi.fn((_input: unknown, _init?: RequestInit): Promise<Response> =>
-    Promise.reject(new Error('a dry run sent a request')),
+    Promise.reject(new Error('an unexpected request')),
   );
 /** The backend every request goes to. */
 let fetchImpl = refusingFetch();
@@ -236,13 +240,20 @@ describe('the result hints the CLI prints', () => {
     ]);
   });
 
-  it.each(Object.entries(SHAPES))('%s parses (dry run exits %i)', async (shape, exit) => {
+  it.each(Object.entries(SHAPES))('%s parses (exits %i)', async (shape, exit) => {
+    // Every read is answered from the sample catalog, and nothing else is sent.
+    fetchImpl.mockImplementation((input, init) => {
+      const method = init?.method ?? 'GET';
+      const sample = method === 'GET' ? findSample(method, String(input)) : undefined;
+      return sample
+        ? Promise.resolve(json(sample.body()))
+        : Promise.reject(new Error(`unexpected ${method} ${String(input)}`));
+    });
     const args = shape.split(' ').map(token => VALUE_OF.get(token) ?? token);
-    const printed = await cli([...args, '--dry-run']);
+    const printed = await cli(args);
     expect(printed.exit, printed.stderr).toBe(exit);
     expect(printed.stderr).not.toMatch(/unknown option|unknown command|missing required/i);
     if (exit === 0) expect(printed.stdout.length).toBeGreaterThan(0);
-    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
 
@@ -559,7 +570,7 @@ describe('a command removed in 0.17.0, outside the read commands', () => {
     [
       ['test', 'open', 'test_1'],
       'open',
-      '`test open` was removed in 0.17.0; open the Dashboard: link that testsprite run prints',
+      '`test open` was removed in 0.17.0; open the portalUrl: link that testsprite run prints',
     ],
     [
       ['project', 'docs', 'upload', 'p_1', 'spec.md'],
@@ -569,7 +580,7 @@ describe('a command removed in 0.17.0, outside the read commands', () => {
     [
       ['project', 'auto-auth', 'p_1', '--help'],
       'auto-auth',
-      '`project auto-auth` was removed in 0.17.0; use testsprite project env update <project-id> <name> --auto-auth-file <json>; --auth switches it off',
+      '`project auto-auth` was removed in 0.17.0; use testsprite project env update <name> --project <project-id> --auto-auth-file <json>; --auth switches it off',
     ],
     [['ci', 'doctor'], 'doctor', `\`ci doctor\` was removed in 0.17.0; ${NO_CI}`],
     [['help', 'ci', 'connect'], 'connect', `\`ci connect\` was removed in 0.17.0; ${NO_CI}`],
@@ -632,9 +643,9 @@ describe('a command removed in 0.17.0, outside the read commands', () => {
 
 describe('a removed option', () => {
   const ENV_CREATE =
-    'set it on an environment: testsprite project env create <project-id> --name default --url <url>, which takes the sign-in flags';
+    'set it on an environment once the project exists: testsprite project env create --name default --url <url> (the folder remembers the project `project create` made), which takes the sign-in flags';
   const ENV_UPDATE =
-    'set it on an environment: testsprite project env update <project-id> <name> with the same flag';
+    'set it on an environment: testsprite project env update <name> --project <project-id> with the same flag';
 
   it.each([
     [
@@ -689,17 +700,17 @@ describe('a removed option', () => {
     [
       ['run', 'test_1', '--local', '3000'],
       '--local',
-      '`run --local` was removed in 0.18.0; the address lives on the environment: testsprite project env create <project-id> --name local --url http://localhost:<port>, then testsprite run <test-id...> --env local (no flag when it is the default) opens the tunnel',
+      '`run --local` was removed in 0.18.0; the address lives on the environment: testsprite project env create --project <project-id> --name local --url http://localhost:<port>, then testsprite run <test-id...> --env local (no flag when it is the default) opens the tunnel',
     ],
     [
       ['run', 'test_1', '--local-host', '127.0.0.1'],
       '--local-host',
-      '`run --local-host` was removed in 0.18.0; the host lives on the environment: testsprite project env create <project-id> --name local --url http://127.0.0.1:<port> (or http://[::1]:<port>)',
+      '`run --local-host` was removed in 0.18.0; the host lives on the environment: testsprite project env create --project <project-id> --name local --url http://127.0.0.1:<port> (or http://[::1]:<port>)',
     ],
     [
       ['run', 'test_1', '--target-url', 'http://localhost:3000'],
       '--target-url',
-      "`run --target-url` was removed in 0.18.0; a run's address is its environment's: testsprite project env create <project-id> --name <name> --url <url>, then testsprite run <test-id...> --env <name>; for a pull request preview, testsprite ci run --env <name> --target-url <url>",
+      "`run --target-url` was removed in 0.18.0; a run's address is its environment's: testsprite project env create --project <project-id> --name <name> --url <url>, then testsprite run <test-id...> --env <name>; for a pull request preview, testsprite ci run --env <name> --target-url <url>",
     ],
   ])('%j exits 5 as an unknown option that says where it went', async (args, option, pointer) => {
     const printed = await cli(args);

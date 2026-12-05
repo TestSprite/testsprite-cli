@@ -3,11 +3,11 @@
  * one with a distinctive fixture password, in every output mode and with
  * `--debug` on (debug lines route through the same `stderr` sink), and
  * asserts the fixture value appears in NONE of stdout / stderr — real
- * network path and `--dry-run` alike.
+ * network path.
  *
  * This is a cross-cutting proof, not a replacement for the focused specs
  * next to each command (`project.test.ts`, `project-env.spec.ts`), which
- * cover the individual behaviors (mutual exclusion, dry-run ordering) with
+ * cover the individual behaviors (mutual exclusion) with
  * mutation-proven red/green cycles.
  */
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -61,61 +61,49 @@ const ENV_RESPONSE = {
     name: 'demo',
     url: 'https://demo.example.com',
     isDefault: false,
-    authMode: 'account',
-    hasCredentials: true,
-    username: 'qa@example.com',
-    enableOtp: false,
+    signIn: { mode: 'account', username: 'qa@example.com' },
     updatedAt: '2026-09-09T00:00:00.000Z',
   },
 };
 
 describe('fixture-password sweep — never appears in stdout, stderr, or --debug output', () => {
   const outputs = ['text', 'json'] as const;
-  const dryRuns = [false, true] as const;
 
-  it.each(outputs.flatMap(output => dryRuns.map(dryRun => [output, dryRun] as const)))(
-    'project env create --output %s --dry-run=%s',
-    async (output, dryRun) => {
-      const { credentialsPath } = makeCreds();
-      const { deps, all } = capture();
-      await runEnvCreate(
-        {
-          profile: 'default',
-          output,
-          debug: true,
-          dryRun,
-          projectId: 'proj_1',
-          name: 'sweep',
-          url: 'https://sweep.example.com',
-          username: 'qa@example.com',
-          password: FIXTURE_PASSWORD,
-        },
-        { credentialsPath, fetchImpl: fetchReturning(ENV_RESPONSE), ...deps },
-      );
-      expect(all()).not.toContain(FIXTURE_PASSWORD);
-    },
-  );
+  it.each(outputs)('project env create --output %s', async output => {
+    const { credentialsPath } = makeCreds();
+    const { deps, all } = capture();
+    await runEnvCreate(
+      {
+        profile: 'default',
+        output,
+        debug: true,
+        projectId: 'proj_1',
+        name: 'sweep',
+        url: 'https://sweep.example.com',
+        username: 'qa@example.com',
+        password: FIXTURE_PASSWORD,
+      },
+      { credentialsPath, fetchImpl: fetchReturning(ENV_RESPONSE), ...deps },
+    );
+    expect(all()).not.toContain(FIXTURE_PASSWORD);
+  });
 
-  it.each(outputs.flatMap(output => dryRuns.map(dryRun => [output, dryRun] as const)))(
-    'project env update --output %s --dry-run=%s',
-    async (output, dryRun) => {
-      const { credentialsPath } = makeCreds();
-      const { deps, all } = capture();
-      await runEnvUpdate(
-        {
-          profile: 'default',
-          output,
-          debug: true,
-          dryRun,
-          projectId: 'proj_1',
-          name: 'sweep',
-          password: FIXTURE_PASSWORD,
-        },
-        { credentialsPath, fetchImpl: fetchReturning(ENV_RESPONSE), ...deps },
-      );
-      expect(all()).not.toContain(FIXTURE_PASSWORD);
-    },
-  );
+  it.each(outputs)('project env update --output %s', async output => {
+    const { credentialsPath } = makeCreds();
+    const { deps, all } = capture();
+    await runEnvUpdate(
+      {
+        profile: 'default',
+        output,
+        debug: true,
+        projectId: 'proj_1',
+        name: 'sweep',
+        password: FIXTURE_PASSWORD,
+      },
+      { credentialsPath, fetchImpl: fetchReturning(ENV_RESPONSE), ...deps },
+    );
+    expect(all()).not.toContain(FIXTURE_PASSWORD);
+  });
 
   // NOTE on scope: these commands never print or catch a thrown
   // ApiError themselves — a server error just rejects the returned promise

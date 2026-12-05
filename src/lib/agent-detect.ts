@@ -77,7 +77,7 @@ function truthy(value: string | undefined): boolean {
 /**
  * Every relative path this CLI writes for a target, across all default skills.
  *
- * Includes the backup siblings `agent install --force` leaves behind —
+ * Includes the backup siblings `skills install --force` leaves behind —
  * `writeBackup` walks `.bak`, `.bak.1`, … `.bak.99` before giving up. Without
  * them a repeated forced reinstall makes that target permanently "detected"
  * from its own backups — the self-reinforcement `hasForeignContent` exists to

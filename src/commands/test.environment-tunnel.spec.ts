@@ -61,36 +61,22 @@ describe('automatic environment project dispatch', () => {
     await expect(h.run(['test-0'])).rejects.toMatchObject(raw);
     expect(h.launches()).toEqual([]);
   });
-  it('automatic project selection cancellation opt-out closes the tunnel without cancelling the run', async () => {
-    const shutdown = new ShutdownController();
-    const h = fixture(cases(1), {
-      shutdown,
-      answer: call => {
-        if (call.url.pathname.endsWith('/results')) {
-          shutdown.interrupt('SIGINT');
-          throw shutdown.signal.reason;
-        }
-      },
-    });
-    await expect(h.run(['--project', 'P', '--no-cancel-on-interrupt'])).rejects.toMatchObject({
-      exitCode: 130,
-    });
-    expect(h.calls.some(c => c.url.pathname.endsWith('/cancel'))).toBe(false);
-    expect(h.stops()).toBe(1);
-  });
-  it('configured automatic dry-run describes targets without writes', async () => {
+  it('--dry-run on a local environment asks the server with tunnel: true, and opens no tunnel', async () => {
     const h = fixture(cases(1));
     await h.run(['--project', 'P', '--dry-run']);
-    expect(h.calls.every(c => c.method === 'GET')).toBe(true);
-    expect(h.output()).toMatchObject({
-      requests: [
-        expect.objectContaining({
-          path: '/api/cli/v1/projects/P/runs',
-          body: expect.objectContaining({ maxConcurrency: 5 }),
-        }),
-      ],
+    const writes = h.calls.filter(c => c.method !== 'GET');
+    expect(writes.map(c => c.url.pathname)).toEqual(['/api/cli/v1/projects/P/runs/dry-run']);
+    expect(writes[0]!.body).toEqual({
+      testIds: ['test-0'],
+      targetUrl: 'http://127.0.0.1:5173',
+      tunnel: true,
     });
-    expect(JSON.stringify(h.output())).toContain('127.0.0.1:5173');
+    expect(h.stops()).toBe(0);
+    expect(h.output()).toMatchObject({
+      dryRun: true,
+      projects: [{ projectId: 'P', tunnel: true, targetUrl: 'http://127.0.0.1:5173' }],
+      credits: 0.5,
+    });
   });
 });
 
@@ -102,7 +88,6 @@ const listOpts = {
   wait: false,
   timeoutSeconds: 60,
   maxConcurrency: 5,
-  skipPreflight: true,
 };
 function listFixture(
   config: {
@@ -113,6 +98,10 @@ function listFixture(
     effectiveCap?: number;
     interrupt?: boolean;
     secondFailure?: boolean;
+    /** Three projects, and the second launch gets no answer. */
+    secondOutage?: boolean;
+    /** With `secondOutage`: the launch that gets no answer (default 2). */
+    outageAt?: number;
   } = {},
 ) {
   const tests = cases(config.count ?? 2);
@@ -128,7 +117,11 @@ function listFixture(
           cases: tests.map((t, i) => ({
             testId: t.id,
             type: t.type,
-            projectId: config.split && i % 2 ? 'Q' : 'P',
+            projectId: config.secondOutage
+              ? ['P', 'Q', 'R'][i % 3]
+              : config.split && i % 2
+                ? 'Q'
+                : 'P',
           })),
           projectEnvironments: [],
         });
@@ -138,8 +131,16 @@ function listFixture(
             { id: 'env-Q', name: 'default', url: 'http://localhost:5174/', isDefault: true },
           ],
         });
+      if (path.endsWith('/projects/R/env'))
+        return json({
+          environments: [
+            { id: 'env-R', name: 'default', url: 'http://localhost:5175/', isDefault: true },
+          ],
+        });
       if (path.endsWith('/testlist/L/run')) {
         launches++;
+        if (config.secondOutage && launches === (config.outageAt ?? 2))
+          throw new Error('ECONNRESET');
         if (config.secondFailure && launches === 2)
           return json(
             {
@@ -229,17 +230,16 @@ describe('native automatic test-list tunnel launches', () => {
     expect(h.output().summary.passed).toBe(60);
     expect(h.stops()).toBe(1);
   });
-  it('groups only distinct saved target URLs with stable bounded distinct idempotency keys', async () => {
+  it('groups only distinct saved target URLs as separate requests with no idempotency key', async () => {
     const h = listFixture({ count: 4, split: true });
-    await runTestlistRun({ ...listOpts, idempotencyKey: 'k'.repeat(256) }, h.deps);
+    await runTestlistRun(listOpts, h.deps);
     const posts = h.calls.filter(c => c.url.pathname.endsWith('/testlist/L/run'));
     expect(posts).toHaveLength(2);
     expect(posts.map(c => c.body?.targetUrl)).toEqual([
       'http://127.0.0.1:5173',
       'http://localhost:5174/',
     ]);
-    expect(new Set(posts.map(c => c.key)).size).toBe(2);
-    expect(posts.every(c => c.key!.length <= 256)).toBe(true);
+    expect(posts.map(c => c.key)).toEqual([null, null]);
   });
   it('missing tunnel echo cancels the known execution once and retains receipt', async () => {
     const h = listFixture({ missingEcho: true });
@@ -267,7 +267,25 @@ describe('native automatic test-list tunnel launches', () => {
       exitCode: 3,
     });
     expect(h.output().results[0]).toMatchObject({ runId: 'list-exec-1' });
+    expect(h.output()).not.toHaveProperty('unconfirmedTestIds');
     expect(h.calls.filter(c => c.url.pathname.endsWith('/cancel'))).toHaveLength(1);
+  });
+  it('a group whose launch gets no answer is unconfirmed, and only later groups are not run', async () => {
+    const h = listFixture({ count: 3, secondOutage: true });
+    await expect(runTestlistRun(listOpts, h.deps)).rejects.toMatchObject({ exitCode: 10 });
+    expect(h.calls.filter(c => c.url.pathname.endsWith('/testlist/L/run'))).toHaveLength(2);
+    const output = h.output();
+    expect(output.results[0]).toMatchObject({ runId: 'list-exec-1', testId: 'test-0' });
+    expect(output.unconfirmedTestIds).toEqual(['test-1']);
+    expect(output.notRunTestIds).toEqual(['test-2']);
+  });
+  it('a first group whose launch gets no answer is still reported, with the rest not run', async () => {
+    const h = listFixture({ count: 3, secondOutage: true, outageAt: 1 });
+    await expect(runTestlistRun(listOpts, h.deps)).rejects.toMatchObject({ exitCode: 10 });
+    expect(h.calls.filter(c => c.url.pathname.endsWith('/testlist/L/run'))).toHaveLength(1);
+    const output = h.output();
+    expect(output.unconfirmedTestIds).toEqual(['test-0']);
+    expect(output.notRunTestIds).toEqual(['test-1', 'test-2']);
   });
   it('explicit no-wait avoids automatic tunnels', async () => {
     const h = listFixture();

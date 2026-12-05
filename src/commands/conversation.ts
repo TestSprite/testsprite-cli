@@ -9,7 +9,7 @@ import {
   type CommonOptions,
 } from '../lib/client-factory.js';
 import { resolveProfileName } from '../lib/config.js';
-import { CLIError, InterruptError } from '../lib/errors.js';
+import { CLIError, InterruptError, writeOutcomeUnknown } from '../lib/errors.js';
 import { answersFor } from '../lib/conversation/answers.js';
 import type { FetchImpl, HttpClient } from '../lib/http.js';
 import { globalShutdown } from '../lib/interrupt.js';
@@ -24,6 +24,8 @@ import { promptSecret } from '../lib/prompt.js';
 import { conversationApi, type ConversationApi } from '../lib/conversation/api.js';
 import { readChange, readRepository, runGit, type Git } from '../lib/conversation/change.js';
 import {
+  announceRememberedProject,
+  PROJECT_OPTION_HELP,
   rememberCard,
   rememberConversation,
   resolveConversationId,
@@ -112,7 +114,6 @@ function context(command: Command, deps: ConversationDeps): Context {
     endpointUrl: globals.endpointUrl,
     debug: globals.debug ?? false,
     verbose: globals.verbose ?? false,
-    dryRun: globals.dryRun ?? false,
     requestTimeoutMs: parseRequestTimeoutFlag(globals.requestTimeout),
   };
   const stderr = terminalSafeWriter(deps.stderr);
@@ -261,7 +262,7 @@ function print(
     renderConversation(conversation, { steps, replyShown, next }),
   );
   // What was shown here is what `apply` and `reject` will decide.
-  if (conversation.proposal && !ctx.opts.dryRun) {
+  if (conversation.proposal) {
     rememberCard(ctx.root, conversation.id, conversation.proposal.id);
   }
 }
@@ -351,7 +352,6 @@ async function upload(
   id: string,
   attachments: Attachment[],
 ): Promise<string[]> {
-  if (ctx.opts.dryRun) return attachments.map(a => a.name);
   const names: string[] = [];
   for (const attachment of attachments) names.push(await ctx.api.upload(projectId, id, attachment));
   return names;
@@ -389,18 +389,10 @@ function caller(env: NodeJS.ProcessEnv, interactive: boolean): Brief['caller'] {
  */
 async function announceRemembered(ctx: Context, projectId: string, byName = true): Promise<void> {
   if (ctx.opts.output === 'json') return;
-  let name: string | undefined;
-  if (byName && !ctx.opts.dryRun) {
-    try {
-      name = (await ctx.api.project(projectId)).name;
-    } catch (err) {
-      if (err instanceof InterruptError) throw err;
-    }
-  }
-  const id = terminalSafeLine(projectId);
-  ctx.stderr(
-    `Project: ${name ? `${terminalSafeLine(name)} (${id})` : id}, the one last used in this folder; ` +
-      'pass --project for another.',
+  await announceRememberedProject(
+    projectId,
+    ctx.stderr,
+    byName ? async () => (await ctx.api.project(projectId)).name : undefined,
   );
 }
 
@@ -486,10 +478,7 @@ function addWaitOptions(cmd: Command): Command {
 }
 
 function addTarget(cmd: Command, conversation = true): Command {
-  cmd.option(
-    '--project <id>',
-    'project id (default: TESTSPRITE_PROJECT_ID, else the one last used in this folder)',
-  );
+  cmd.option('--project <id>', PROJECT_OPTION_HELP);
   if (conversation) {
     cmd.option(
       '--conversation <id>',
@@ -589,17 +578,33 @@ export function createPlanCommand(deps: ConversationDeps = {}): Command {
         title: titleFrom(text),
       });
       const files = await upload(ctx, projectId, started.id, attachments);
-      await ctx.api.send(projectId, started.id, {
-        text,
-        ...(files.length ? { files } : {}),
-        brief: {
-          caller: caller(ctx.deps.env ?? process.env, ctx.interactive),
-          ...brief,
-        },
-      });
-      if (!ctx.opts.dryRun) rememberConversation(ctx.root, projectId, started.id);
+      try {
+        await ctx.api.send(projectId, started.id, {
+          text,
+          ...(files.length ? { files } : {}),
+          brief: {
+            caller: caller(ctx.deps.env ?? process.env, ctx.interactive),
+            ...brief,
+          },
+        });
+      } catch (err) {
+        // The message is sent once. With no answer the agent may be working
+        // on it, so the conversation stays the one `status` and `stop` reach.
+        if (writeOutcomeUnknown(err)) {
+          ctx.stderr(
+            `The request may have reached the agent. Check it with testsprite status --project ${terminalSafeLine(projectId)}: ${terminalSafeLine(started.portalUrl)}`,
+          );
+          try {
+            rememberConversation(ctx.root, projectId, started.id);
+          } catch {
+            // The failure of the request is what this command reports.
+          }
+        }
+        throw err;
+      }
+      rememberConversation(ctx.root, projectId, started.id);
       for (const note of [...attached, ...notes]) ctx.stderr(note);
-      ctx.stderr(`The agent is on it: ${terminalSafeLine(started.url)}`);
+      ctx.stderr(`The agent is on it: ${terminalSafeLine(started.portalUrl)}`);
       await finishTurn(
         ctx,
         projectId,
@@ -774,13 +779,13 @@ export function createApplyCommand(deps: ConversationDeps = {}): Command {
         ...(answers ? { answers } : {}),
         ...(environment !== undefined ? { environment } : {}),
       });
-      const forPr = prSummary(applied, now.url);
+      const forPr = prSummary(applied, now.portalUrl);
       // Everything below prints this one object, which names the launch of a
       // run the proposal started `run.runId`.
       const printed = applied;
       if (ctx.opts.output === 'text') {
         ctx.stderr(renderApplied(printed));
-        const forPrText = prSummary(applied, now.url, terminalSafeLine);
+        const forPrText = prSummary(applied, now.portalUrl, terminalSafeLine);
         if (forPrText) ctx.stderr(`\nFor the pull request description:\n\n${forPrText}\n`);
       }
       if (!applied.ok) {
@@ -859,7 +864,6 @@ async function secretFor(
     }
     return undefined;
   }
-  if (ctx.opts.dryRun) return undefined;
   let value: string;
   if (fromStdin) {
     value = await (ctx.deps.readStdin ?? readPipedStdin)();
@@ -868,7 +872,7 @@ async function secretFor(
     value = await ask(`Type ${terminalSafeLine(midSentence(proposal.summary))}: `);
   } else {
     throw new CLIError(
-      `This card asks for ${midSentence(proposal.summary)}, typed by a person. Run \`testsprite apply\` in a terminal, pipe it to \`testsprite apply --secret-stdin\`, or apply it in the portal: ${now.url}`,
+      `This card asks for ${midSentence(proposal.summary)}, typed by a person. Run \`testsprite apply\` in a terminal, pipe it to \`testsprite apply --secret-stdin\`, or apply it in the portal: ${now.portalUrl}`,
       5,
       'VALIDATION_ERROR',
     );

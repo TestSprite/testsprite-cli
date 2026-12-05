@@ -17,7 +17,6 @@ import { join } from 'node:path';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, CLIError, InterruptError, RequestTimeoutError } from '../lib/errors.js';
-import { resetDryRunBannerForTesting } from '../lib/client-factory.js';
 import { readProfile, writeProfile } from '../lib/credentials.js';
 import type { MeResponse } from './auth.js';
 import type { AgentFs } from './agent.js';
@@ -46,7 +45,7 @@ vi.mock('node:fs', async importOriginal => {
 });
 
 // runInstall gets the same pass-through double as the node:fs functions above,
-// so a test can make the agent install step write a stray stdout line.
+// so a test can make the skills install step write a stray stdout line.
 vi.mock('./agent.js', async importOriginal => {
   const actual = await importOriginal<typeof AgentModule>();
   return { ...actual, runInstall: vi.fn(actual.runInstall) };
@@ -203,7 +202,6 @@ function makeBaseOpts(overrides: Partial<Parameters<typeof runInit>[0]> = {}) {
     profile: 'default',
     output: 'text' as const,
     debug: false,
-    dryRun: false,
     fromEnv: false,
     agent: 'claude' as AgentTarget,
     noAgent: false,
@@ -223,7 +221,6 @@ let credentialsPath: string;
 
 beforeEach(() => {
   credentialsPath = join(mkdtempSync(join(tmpdir(), 'testsprite-init-')), 'credentials');
-  resetDryRunBannerForTesting();
 });
 
 afterEach(() => {
@@ -454,7 +451,7 @@ describe('runInit — session-only environment credentials', () => {
     ).rejects.toThrow('skill target is read-only');
     const stderr = captured.stderr.join('\n');
     expect(stderr).toContain('credentials are session-only (TESTSPRITE_API_KEY; not saved)');
-    expect(stderr).toContain("re-run 'testsprite agent install --target claude'");
+    expect(stderr).toContain("re-run 'testsprite skills install --target claude'");
     expect(stderr).not.toContain('credentials saved');
     expect(captured.stdout).toEqual([]);
     expect(stderr).not.toContain(key);
@@ -625,7 +622,7 @@ describe('runInit — happy path (interactive)', () => {
     // The agent branch also names the project's agent, in the order that
     // works: plan only proposes, so apply must come before `run --project`
     // or the run dispatches nothing and exits 5.
-    const planAt = stdout.indexOf('testsprite plan --project <projectId>');
+    const planAt = stdout.indexOf('testsprite plan\n');
     const applyAt = stdout.indexOf('testsprite apply');
     const runAllAt = stdout.indexOf('testsprite run --project <projectId>');
     expect(planAt).toBeGreaterThanOrEqual(0);
@@ -770,7 +767,7 @@ describe('runInit — happy path (interactive)', () => {
   });
 
   /**
-   * Runs setup with the agent install step writing one stray non-JSON stdout
+   * Runs setup with the skills install step writing one stray non-JSON stdout
    * line before its real result. runInstall prints a single JSON document in
    * json mode, so the parse fallback is only reachable by faking that output.
    */
@@ -795,7 +792,7 @@ describe('runInit — happy path (interactive)', () => {
     return captured;
   }
 
-  it('debug mode reports a non-JSON line from the agent install step and keeps the summary', async () => {
+  it('debug mode reports a non-JSON line from the skills install step and keeps the summary', async () => {
     const captured = await runInitWithStrayInstallOutput(true);
 
     const parsed = JSON.parse(captured.stdout.join('\n')) as {
@@ -809,12 +806,12 @@ describe('runInit — happy path (interactive)', () => {
     expect(vi.mocked(runInstall)).toHaveBeenCalledTimes(1);
     expect(
       captured.stderr.filter(line =>
-        line.includes('[debug] setup agent install output parse non-JSON:'),
+        line.includes('[debug] setup skills install output parse non-JSON:'),
       ),
     ).toHaveLength(1);
   });
 
-  it('keeps stderr free of [debug] lines when the agent install step writes a non-JSON line without --debug', async () => {
+  it('keeps stderr free of [debug] lines when the skills install step writes a non-JSON line without --debug', async () => {
     const captured = await runInitWithStrayInstallOutput(false);
 
     const parsed = JSON.parse(captured.stdout.join('\n')) as {
@@ -894,7 +891,7 @@ describe('runInit — --yes --api-key (non-interactive)', () => {
 // ---------------------------------------------------------------------------
 
 describe('runInit — --no-agent', () => {
-  it('skips agent install; summary has agent: null in JSON', async () => {
+  it('skips skills install; summary has agent: null in JSON', async () => {
     const { captured, deps } = makeCapture();
     const { fs: agentFs, writeCalls } = makeMemFs();
     const fetchMock = makeOkFetch();
@@ -936,7 +933,7 @@ describe('runInit — --no-agent', () => {
     // claim the skill is installed.
     expect(stdout).toContain('Next steps:');
     expect(stdout).toContain('testsprite project create --type frontend');
-    expect(stdout).toContain('testsprite plan --project <projectId>');
+    expect(stdout).toContain('testsprite plan\n');
     expect(stdout).toContain('testsprite apply');
     expect(stdout).toContain('Attach your API spec: --file ./openapi.yaml');
     expect(stdout).toContain('testsprite run --project <projectId>');
@@ -1604,22 +1601,6 @@ describe('runInit — reload hint', () => {
     expect(stdout).not.toContain('Reopen (or restart)');
   });
 
-  it('does NOT show the reload hint under --dry-run (nothing landed on disk)', async () => {
-    const { captured, deps } = makeCapture();
-    const { fs: agentFs } = makeMemFs();
-
-    await runInit(makeBaseOpts({ dryRun: true, apiKey: 'sk-user-hint' }), {
-      ...deps,
-      fetchImpl: vi.fn(async () => new Response('{}')) as unknown as InitDeps['fetchImpl'],
-      credentialsPath,
-      isTTY: false,
-      cwd: CWD,
-      fs: agentFs,
-    });
-
-    expect(captured.stdout.join('\n')).not.toContain('Reopen (or restart)');
-  });
-
   it('does NOT show the reload hint in --output json (stdout stays pure JSON)', async () => {
     const { captured, deps } = makeCapture();
     const { fs: agentFs } = makeMemFs();
@@ -1636,100 +1617,6 @@ describe('runInit — reload hint', () => {
     const stdout = captured.stdout.join('\n');
     expect(stdout).not.toContain('Reopen (or restart)');
     expect(() => JSON.parse(stdout)).not.toThrow();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// 5. --dry-run: zero fetch calls, zero fs writes
-// ---------------------------------------------------------------------------
-
-describe('runInit — --dry-run', () => {
-  it('makes no fetch calls and no fs writes', async () => {
-    const { deps } = makeCapture();
-    const { fs: agentFs, writeCalls, mkdirCalls } = makeMemFs();
-    const fetchMock = vi.fn(
-      async () => new Response('{}', { status: 200 }),
-    ) as unknown as InitDeps['fetchImpl'];
-
-    await runInit(makeBaseOpts({ dryRun: true, apiKey: 'sk-user-dry' }), {
-      ...deps,
-      fetchImpl: fetchMock,
-      credentialsPath,
-      isTTY: false,
-      cwd: CWD,
-      fs: agentFs,
-    });
-
-    // No network
-    expect(fetchMock).not.toHaveBeenCalled();
-    // No file writes
-    expect(writeCalls).toHaveLength(0);
-    expect(mkdirCalls).toHaveLength(0);
-  });
-
-  it('emits dry-run banners and preview lines on stderr', async () => {
-    const { captured, deps } = makeCapture();
-    const { fs: agentFs } = makeMemFs();
-
-    await runInit(makeBaseOpts({ dryRun: true, apiKey: 'sk-user-dry' }), {
-      ...deps,
-      fetchImpl: vi.fn(async () => new Response('{}')) as unknown as InitDeps['fetchImpl'],
-      credentialsPath,
-      isTTY: false,
-      cwd: CWD,
-      fs: agentFs,
-    });
-
-    const stderr = captured.stderr.join('\n');
-    expect(stderr).toContain('[dry-run]');
-    expect(stderr).toContain('preview only');
-  });
-
-  it('dry-run with agent: summary action is dry-run and skills lists DEFAULT_SKILLS', async () => {
-    const { captured, deps } = makeCapture();
-    const { fs: agentFs } = makeMemFs();
-
-    await runInit(makeBaseOpts({ dryRun: true, apiKey: 'sk-user-dry', output: 'json' }), {
-      ...deps,
-      fetchImpl: vi.fn(async () => new Response('{}')) as unknown as InitDeps['fetchImpl'],
-      credentialsPath,
-      isTTY: false,
-      cwd: CWD,
-      fs: agentFs,
-    });
-
-    const parsed = JSON.parse(captured.stdout.join('\n')) as {
-      agent: { target: string; action: string; skills?: string[] } | null;
-    };
-    expect(parsed.agent).not.toBeNull();
-    expect(parsed.agent?.action).toBe('dry-run');
-    expect(parsed.agent?.skills).toContain('testsprite-verify');
-    expect(parsed.agent?.skills).toContain('testsprite-onboard');
-  });
-
-  it('dry-run --no-agent: still no fetch, no writes, summary shows agent: null', async () => {
-    const { captured, deps } = makeCapture();
-    const { fs: agentFs, writeCalls } = makeMemFs();
-    const fetchMock = vi.fn(async () => new Response('{}')) as unknown as InitDeps['fetchImpl'];
-
-    await runInit(
-      makeBaseOpts({ dryRun: true, apiKey: 'sk-user-dry', noAgent: true, output: 'json' }),
-      {
-        ...deps,
-        fetchImpl: fetchMock,
-        credentialsPath,
-        isTTY: false,
-        cwd: CWD,
-        fs: agentFs,
-      },
-    );
-
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(writeCalls).toHaveLength(0);
-
-    const jsonOut = captured.stdout.join('\n');
-    const parsed = JSON.parse(jsonOut) as Record<string, unknown>;
-    expect(parsed.agent).toBeNull();
   });
 });
 
@@ -1764,24 +1651,10 @@ describe('runInit — no TTY + no key source → exit 5', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 6b. Codex-review fixes — dry-run bypass, key precedence, endpoint, JSON guard
+// 6b. Codex-review fixes — key precedence, endpoint, JSON guard
 // ---------------------------------------------------------------------------
 
 describe('runInit — codex-review hardening', () => {
-  it('--dry-run bypasses the no-key guard in non-interactive mode (no throw, no fetch)', async () => {
-    const { captured, deps } = makeCapture();
-    const fetchImpl = makeOkFetch();
-    // No TTY, no apiKey, no fromEnv — but dry-run must still preview, not exit 5.
-    await runInit(makeBaseOpts({ dryRun: true, noAgent: true }), {
-      ...deps,
-      fetchImpl,
-      credentialsPath,
-      isTTY: false,
-    });
-    expect(fetchImpl).not.toHaveBeenCalled();
-    expect(captured.stderr.some(l => l.includes('[dry-run]'))).toBe(true);
-  });
-
   it('--api-key wins over --from-env (configure uses the explicit key, not env)', async () => {
     const { deps } = makeCapture();
     const fetchImpl = makeOkFetch();
@@ -2031,9 +1904,6 @@ describe('runInit — all agent targets', () => {
       const { fs: agentFs, writeCalls } = makeMemFs();
       const fetchMock = makeOkFetch();
 
-      // Reset banner state per-test since module-level state persists
-      resetDryRunBannerForTesting();
-
       // Fresh credentials path per target
       const localCreds = join(
         mkdtempSync(join(tmpdir(), `testsprite-init-target-${target}-`)),
@@ -2166,9 +2036,9 @@ describe('[B-E2E-05] runInit: --no-agent + --agent conflict emits [warn] on stde
 // ---------------------------------------------------------------------------
 
 describe('[B-E2E-06] runInit: install failure → info message on stderr + re-throws', () => {
-  // When the agent install step fails (e.g. bad --dir path), credentials are
+  // When the skills install step fails (e.g. bad --dir path), credentials are
   // already saved. The CLI should emit an [info] saying credentials are saved
-  // and suggesting 'testsprite agent install' before re-throwing.
+  // and suggesting 'testsprite skills install' before re-throwing.
 
   it('emits [info] about saved credentials when install throws, then re-throws', async () => {
     const { captured, deps } = makeCapture();
@@ -2208,9 +2078,9 @@ describe('[B-E2E-06] runInit: install failure → info message on stderr + re-th
     // Must re-throw
     expect(caughtErr).toBeDefined();
 
-    // Must emit an [info] mentioning credentials were saved + agent install hint
+    // Must emit an [info] mentioning credentials were saved + skills install hint
     const infoLine = captured.stderr.find(
-      l => l.includes('[info]') && (l.includes('credentials') || l.includes('agent install')),
+      l => l.includes('[info]') && (l.includes('credentials') || l.includes('skills install')),
     );
     expect(infoLine).toBeDefined();
   });

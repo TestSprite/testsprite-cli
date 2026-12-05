@@ -15,8 +15,9 @@
  * from the other. That asymmetry is why the refusal set is deliberately
  * narrow (only the failure classes that analysis actually measured — a
  * broader rule would not have prevented a single one of those 1,003 runs), why
- * every ambiguous signal downgrades to a warning instead of a hard block,
- * and why `--skip-preflight` exists as a full opt-out (zero network calls).
+ * and why every ambiguous signal downgrades to a warning instead of a hard
+ * block. A refusal cannot be skipped: the address has to answer before a run
+ * is charged.
  *
  * Two injectable seams, mirroring the MCP plugin's `checkPortListening`
  * shape (a cheap first check, then an HTTP-level fallback for the signal
@@ -258,8 +259,7 @@ export async function probeTargetUrl(
         // hostname passed that check honestly (it doesn't LOOK private). Unlike
         // the DNS-failure branch above, there is no proxy carve-out: resolving
         // locally to a private address is a security signal, not an ambiguous
-        // "can't tell from here" result, and a false positive has a documented
-        // escape hatch (`--skip-preflight`) rather than a broken workflow.
+        // "can't tell from here" result.
         for (const address of resolvedAddresses(lookupResult)) {
           const blocked = disallowedIpReason(address);
           if (blocked !== undefined) {
@@ -359,9 +359,6 @@ export async function probeTargetUrl(
   });
 }
 
-/** Shared wording so `--help` and every refuse/warn message agree on the escape hatch. */
-const SKIP_HINT = 'Skip this check entirely with --skip-preflight.';
-
 /**
  * The two ways past Vercel Deployment Protection. The query parameters come
  * from Vercel's "Protection Bypass for Automation" docs, which accept them as
@@ -376,21 +373,14 @@ const VERCEL_PROTECTION_HINT =
 
 /**
  * Run the preflight and either throw (refuse), print an `[advisory]` line
- * (warn), or no-op (ok / skipped). This is the call-site integration point
- * — wired at all four `--target-url` trigger paths, after `assertNotLocal`
- * and before the trigger POST.
- *
- * `skipPreflight: true` makes this a pure no-op with ZERO network calls —
- * neither `dnsLookup` nor `fetchImpl` is invoked.
+ * (warn), or no-op (ok). This is the call-site integration point, after
+ * `assertNotLocal` and before the trigger POST.
  */
 export async function assertTargetUrlReachable(
   targetUrl: string,
-  opts: { skipPreflight?: boolean },
   deps: TargetUrlPreflightDeps,
   stderrFn: (line: string) => void,
 ): Promise<void> {
-  if (opts.skipPreflight === true) return;
-
   const outcome = await probeTargetUrl(targetUrl, deps);
   if (outcome.verdict === 'refuse' && outcome.refusal === 'target-protected') {
     throw ApiError.fromEnvelope({
@@ -399,7 +389,7 @@ export async function assertTargetUrlReachable(
         message:
           `${outcome.reason}: the preview is behind Vercel Deployment Protection, so every test ` +
           `would run against Vercel's login page instead of your app.`,
-        nextAction: `${VERCEL_PROTECTION_HINT} ${SKIP_HINT}`,
+        nextAction: VERCEL_PROTECTION_HINT,
         requestId: 'local',
         details: { field: 'targetUrl', reason: 'target-protected', probeReason: outcome.reason },
       },
@@ -409,12 +399,11 @@ export async function assertTargetUrlReachable(
     throw ApiError.fromEnvelope({
       error: {
         code: 'VALIDATION_ERROR',
-        message: `--target-url is not reachable: ${outcome.reason}. Retry with --skip-preflight if the preview is still warming up.`,
+        message: `--target-url is not reachable: ${outcome.reason}.`,
         nextAction:
-          'This CLI probes reachability from where the CLI runs, not from the Lambda that ' +
-          'executes the test — a false positive is possible (e.g. an IP allowlist that permits ' +
-          `the Lambda but not this machine). If you're confident the target is reachable from the ` +
-          `test runner, retry with --skip-preflight. ${SKIP_HINT}`,
+          'The CLI checks the address from the machine it runs on. Check that the preview is ' +
+          'deployed and answers on the public internet, then run the command again; a preview ' +
+          'that is still starting answers a little later.',
         requestId: 'local',
         details: { field: 'targetUrl', reason: 'target-unreachable', probeReason: outcome.reason },
       },
@@ -424,7 +413,7 @@ export async function assertTargetUrlReachable(
     stderrFn(
       `[advisory] --target-url may not be reachable (${outcome.reason}); proceeding anyway ` +
         `(the CLI probes from where it runs, not from the Lambda that executes the test, so this ` +
-        `is not conclusive). ${SKIP_HINT}`,
+        `is not conclusive).`,
     );
   }
 }

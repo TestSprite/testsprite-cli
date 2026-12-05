@@ -29,22 +29,16 @@ describe('native project launches on a local environment', () => {
     expect(h.stops()).toBe(1);
     expect(h.calls.filter(call => call.method === 'DELETE')).toHaveLength(1);
   });
-  it('sends one stable independently keyed request per project without dividing the server cap', async () => {
+  it('sends one request per project, with no idempotency key, without dividing the server cap', async () => {
     const h = fixture([
       { id: 'a', projectId: 'P', type: 'frontend' },
       { id: 'b', projectId: 'Q', type: 'frontend' },
     ]);
-    await h.run(['a', 'b', '--max-concurrency', '7', '--idempotency-key', 'same-key']);
-    const first = h.launches().map(call => ({ key: call.key, body: call.body }));
-    await h.run(['a', 'b', '--max-concurrency', '7', '--idempotency-key', 'same-key']);
-    expect(
-      h
-        .launches()
-        .slice(2)
-        .map(call => ({ key: call.key, body: call.body })),
-    ).toEqual(first);
-    expect(new Set(first.map(call => call.key)).size).toBe(2);
-    expect(first.every(call => call.body?.maxConcurrency === 7)).toBe(true);
+    await h.run(['a', 'b', '--max-concurrency', '7']);
+    const launches = h.launches();
+    expect(launches.map(call => call.url.pathname.split('/').at(-2))).toEqual(['P', 'Q']);
+    expect(launches.map(call => call.key)).toEqual([null, null]);
+    expect(launches.every(call => call.body?.maxConcurrency === 7)).toBe(true);
   });
   it('distinguishes an unconfirmed launch from projects never attempted after a transport outage', async () => {
     const raw = {
@@ -66,44 +60,20 @@ describe('native project launches on a local environment', () => {
           call.url.pathname.endsWith('/projects/Q/runs') ? json(raw, 503) : undefined,
       },
     );
-    await expect(
-      h.run(['a', 'b', 'c', '--no-wait', '--idempotency-key', 'recover-key']),
-    ).rejects.toMatchObject(raw);
-    expect(h.output()).toMatchObject({
+    await expect(h.run(['a', 'b', 'c', '--no-wait'])).rejects.toMatchObject(raw);
+    const output = h.output();
+    expect(output).toMatchObject({
       runs: [{ runId: 'exec-P' }],
       notRunProjects: ['R'],
-      unconfirmedProjects: [{ projectId: 'Q', idempotencyKey: 'recover-keyQ' }],
-      retryIdempotencyKey: 'recover-key',
     });
-    expect(h.stderr.join('\n')).toContain('reuse this --idempotency-key value: recover-key');
+    expect(output.unconfirmedProjects).toEqual([{ projectId: 'Q' }]);
+    expect(output).not.toHaveProperty('retryIdempotencyKey');
+    const stderr = h.stderr.join('\n');
+    expect(stderr).toContain(
+      'Project Q may have started, but no launch receipt was received. Inspect its runs before retrying.',
+    );
+    expect(stderr).not.toContain('idempotency');
   });
-  it.each([undefined, 'k'.repeat(256)])(
-    'replays both project requests with the command key printed to stderr (supplied key: %s)',
-    async suppliedKey => {
-      const h = fixture(
-        [
-          { id: 'a', projectId: 'P', type: 'backend' },
-          { id: 'b', projectId: 'Q', type: 'backend' },
-        ],
-        { environmentUrl: () => 'https://example.com' },
-      );
-      const args = ['a', 'b', '--no-wait'];
-      await h.run([...args, ...(suppliedKey ? ['--idempotency-key', suppliedKey] : [])]);
-      const prefix = 'idempotency-key: ';
-      const printed = h.stderr
-        .filter(line => line.startsWith(prefix))
-        .map(line => line.slice(prefix.length));
-      expect(printed).toHaveLength(1);
-      const key = printed[0]!;
-      expect(key).toEqual(suppliedKey ?? expect.stringMatching(/^[0-9a-f-]{36}$/));
-
-      await h.run([...args, '--idempotency-key', key]);
-      const requests = h.launches().map(call => [call.url.pathname, call.body, call.key]);
-      expect(requests).toHaveLength(4);
-      expect(requests.slice(2)).toEqual(requests.slice(0, 2));
-      expect(h.launches()[0]!.key).not.toBe(h.launches()[1]!.key);
-    },
-  );
   it('deduplicates named IDs in first occurrence order', async () => {
     const h = fixture(cases(2));
     await h.run(['test-1', 'test-0', 'test-1']);
@@ -142,6 +112,31 @@ describe('native project launches on a local environment', () => {
       partial: true,
       runs: [{ runId: 'exec-P' }, { runId: 'exec-Q' }],
     });
+  });
+  it('reports a launch answered 2xx with an unreadable receipt as unconfirmed, not as never run', async () => {
+    const h = fixture(
+      [
+        { id: 'a', projectId: 'P', type: 'frontend' },
+        { id: 'b', projectId: 'Q', type: 'frontend' },
+        { id: 'c', projectId: 'R', type: 'frontend' },
+      ],
+      {
+        environmentUrl: () => 'https://public.example',
+        answer: call =>
+          call.method === 'POST' && call.url.pathname.endsWith('/projects/Q/runs')
+            ? json({ runId: 'exec-Q' }, 201)
+            : undefined,
+      },
+    );
+    await expect(h.run(['a', 'b', 'c', '--no-wait'])).rejects.toBeDefined();
+    const output = h.output();
+    expect(output.unconfirmedProjects).toEqual([{ projectId: 'Q' }]);
+    expect(output.notRunProjects).toEqual(['R']);
+    expect(
+      h.calls.filter(
+        call => call.method === 'POST' && call.url.pathname.endsWith('/projects/Q/runs'),
+      ),
+    ).toHaveLength(1);
   });
   it('retains confirmed earlier receipts when a later project request is refused', async () => {
     const h = fixture(

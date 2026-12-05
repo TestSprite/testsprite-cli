@@ -3,7 +3,7 @@
  *
  * All HTTP is mocked via `makeFetch` / `makeCreds`, same harness as
  * `project.test.ts`. Every write verb is exercised for its wire shape
- * (method, path, body, idempotency header) and the local validations that
+ * (method, path, body) and the local validations that
  * must refuse BEFORE any request is sent. Secrets: the password must never
  * appear on stdout in either output mode.
  */
@@ -13,11 +13,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../lib/errors.js';
+import { rememberProject } from '../lib/conversation/context.js';
 import { createProjectCommand } from './project.js';
 import {
   createProjectEnvCommand,
   runEnvCreate,
   runEnvDelete,
+  runEnvDeletePreview,
   runEnvGet,
   runEnvList,
   runEnvSetDefault,
@@ -102,22 +104,24 @@ function env(overrides: Partial<CliProjectEnvironment> = {}): CliProjectEnvironm
     name: 'demo',
     url: 'https://demo.example.com',
     isDefault: true,
-    authMode: 'account',
-    hasCredentials: true,
-    username: 'qa+demo@example.com',
-    enableOtp: false,
+    signIn: { mode: 'account', username: 'qa+demo@example.com' },
     updatedAt: '2026-09-09T00:00:00.000Z',
     variables: {},
     ...overrides,
   };
 }
 
+/** The app is up: the check that something listens on the port connects at once. */
+const LISTENING = {
+  connect: async () => {},
+  resolveCandidates: async (host: string, port: number) => [{ host, port }],
+};
+
 const COMMON = {
   profile: 'default',
   output: 'json' as const,
   debug: false,
   verbose: false,
-  dryRun: false,
 };
 
 function errorEnvelope(code: string, status: number) {
@@ -142,28 +146,25 @@ describe('project env — command surface', () => {
     expect(names).toEqual(['create', 'delete', 'get', 'list', 'set-default', 'update']);
   });
 
-  it('create exposes --name, --url / --local, --username, --password, --password-file, --set-default', () => {
+  it('create exposes --project, --name, --url, --username, --password, --password-file, --set-default', () => {
     const envCmd = createProjectEnvCommand();
     const create = envCmd.commands.find(c => c.name() === 'create')!;
     const longs = create.options.map(o => o.long);
     for (const flag of [
+      '--project',
       '--name',
       '--url',
-      '--local',
-      '--local-host',
-      '--skip-preflight',
       '--username',
       '--password',
       '--password-file',
       '--set-default',
-      '--idempotency-key',
     ]) {
       expect(longs).toContain(flag);
     }
     // An environment always has an address — there is no URL-less shape to opt
     // into, and `--no-url` would silently negate `--url` in commander. And the
-    // opt-in for a loopback address is `--local <port>`, the same spelling as
-    // `project create`, not a second flag.
+    // opt-in for a loopback address is a loopback `--url`, not a second flag.
+    expect(longs).not.toContain('--idempotency-key');
     expect(longs).not.toContain('--no-url');
     expect(longs).not.toContain('--origin-mode');
   });
@@ -181,9 +182,7 @@ describe('project env — command surface', () => {
           environment: {
             ...env({
               name: 'staging',
-              authMode: 'manual',
-              hasCredentials: false,
-              username: null,
+              signIn: { mode: 'manual', username: null },
               variables,
             }),
             password: SECRET,
@@ -198,6 +197,7 @@ describe('project env — command surface', () => {
     await command.parseAsync(
       [
         'create',
+        '--project',
         PROJECT_ID,
         '--name',
         'staging',
@@ -224,7 +224,7 @@ describe('project env — command surface', () => {
       variables,
     });
     expect(stdout).toHaveLength(1);
-    expect(stdout[0]).toContain('login:       managed in Portal');
+    expect(stdout[0]).toContain('signIn:      manual');
     expect(stdout[0]).toContain('REGION=west');
     expect(stdout[0]).toContain('ROLE=qa');
     expect(stdout[0]).not.toContain(SECRET);
@@ -235,14 +235,7 @@ describe('project env — command surface', () => {
     const envCmd = createProjectEnvCommand();
     const update = envCmd.commands.find(c => c.name() === 'update')!;
     expect(update.options.map(o => o.long)).toEqual(
-      expect.arrayContaining([
-        '--url',
-        '--local',
-        '--local-host',
-        '--rename',
-        '--username',
-        '--password-file',
-      ]),
+      expect.arrayContaining(['--url', '--rename', '--username', '--password-file']),
     );
     expect(update.options.map(o => o.long)).not.toContain('--clear-url');
     const del = envCmd.commands.find(c => c.name() === 'delete')!;
@@ -254,20 +247,21 @@ const PORTAL_URL =
   'https://portal.example.com/dashboard-v3/o/org-1/projects/proj/settings/environments?env=env-1';
 
 function manual(
-  session: string,
+  state: string,
   expiresAt: string | null = '2026-11-14T23:45:05.000Z',
   ttl = 120,
 ): Partial<CliProjectEnvironment> {
   return {
-    authMode: 'manual',
-    hasCredentials: false,
-    username: null,
     portalUrl: PORTAL_URL,
-    manualLogin: {
-      session,
-      capturedAt: session === 'never' ? null : '2026-11-14T23:43:05.000Z',
-      expiresAt,
-      sessionReuseTtlSeconds: ttl,
+    signIn: {
+      mode: 'manual',
+      username: null,
+      session: {
+        state,
+        capturedAt: state === 'never' ? null : '2026-11-14T23:43:05.000Z',
+        expiresAt,
+        ttlSeconds: ttl,
+      },
     },
   };
 }
@@ -282,7 +276,7 @@ describe('manual login state and the Portal link', () => {
       stdout: line => output.push(line),
       stderr: () => {},
     });
-    await command.parseAsync(['get', PROJECT_ID, 'demo'], { from: 'user' });
+    await command.parseAsync(['get', 'demo', '--project', PROJECT_ID], { from: 'user' });
     return output.join('\n');
   }
 
@@ -293,15 +287,40 @@ describe('manual login state and the Portal link', () => {
     [manual('valid', null, -1), 'signed in (never expires)', 'never expires'],
   ])('get shows the manual login %#, its TTL and the link', async (fields, login, ttl) => {
     const text = await getText(env(fields));
-    expect(text).toContain(`login:       ${login}`);
+    expect(text).toContain('signIn:      manual');
+    expect(text).toContain(`session:     ${login}`);
     expect(text).toContain(`session-ttl: ${ttl}`);
-    expect(text).toContain(`portal:      ${PORTAL_URL}`);
-    expect(text).not.toContain('managed in Portal');
+    expect(text).toContain(`portalUrl:   ${PORTAL_URL}`);
   });
 
-  it('get from an older server without the fields reads as before', async () => {
-    const text = await getText(env({ authMode: 'manual', hasCredentials: false, username: null }));
-    expect(text).toContain('login:       managed in Portal');
+  it('get reads an older server, which sends authMode and manualLogin, as signIn', async () => {
+    const legacy = {
+      ...env(),
+      signIn: undefined,
+      authMode: 'manual',
+      hasCredentials: false,
+      username: null,
+      enableOtp: false,
+      portalUrl: PORTAL_URL,
+      manualLogin: {
+        session: 'expired',
+        capturedAt: '2026-11-14T23:43:05.000Z',
+        expiresAt: '2026-11-14T23:45:05.000Z',
+        sessionReuseTtlSeconds: 120,
+      },
+    };
+    const text = await getText(legacy as never);
+    expect(text).toContain('signIn:      manual');
+    expect(text).toContain('session:     expired at 2026-11-14T23:45:05.000Z');
+    expect(text).toContain('session-ttl: 120s');
+    expect(text).not.toContain('auth:');
+    expect(text).not.toContain('login:');
+  });
+
+  it('get of a manual environment the server sent no session for prints no session lines', async () => {
+    const text = await getText(env({ signIn: { mode: 'manual', username: null } }));
+    expect(text).toContain('signIn:      manual');
+    expect(text).not.toContain('session:');
     expect(text).not.toContain('session-ttl:');
     expect(text).not.toContain('portal:');
   });
@@ -326,7 +345,7 @@ describe('manual login state and the Portal link', () => {
       },
     );
     const text = out.join('\n');
-    expect(text).toContain('account (credentials set)');
+    expect(text).toContain('account');
     expect(text).toMatch(/sso\s.*manual \(expired\)/);
     expect(text).toMatch(/sso-new\s.*manual \(not logged in\)/);
   });
@@ -353,7 +372,11 @@ describe('manual login state and the Portal link', () => {
         credentialsPath,
         fetchImpl: makeFetch([], () => ({
           body: {
-            environment: env({ name: 'staging', authMode: signIn, portalUrl: PORTAL_URL }),
+            environment: env({
+              name: 'staging',
+              signIn: { mode: signIn, username: null },
+              portalUrl: PORTAL_URL,
+            }),
             created: true,
           },
         })),
@@ -366,33 +389,19 @@ describe('manual login state and the Portal link', () => {
 });
 
 describe('environment read and safe writes', () => {
-  it('get treats OTP login as managed in Portal', async () => {
+  it('get names the inbox an OTP environment signs in with', async () => {
     const { credentialsPath } = makeCreds();
     const output: string[] = [];
     const command = createProjectEnvCommand({
       credentialsPath,
-      fetchImpl: makeFetch([], () => ({ body: { environment: env({ enableOtp: true }) } })),
+      fetchImpl: makeFetch([], () => ({
+        body: { environment: env({ signIn: { mode: 'otp', username: 'inbox@mailslurp.xyz' } }) },
+      })),
       stdout: line => output.push(line),
       stderr: () => {},
     });
-    await command.parseAsync(['get', PROJECT_ID, 'demo'], { from: 'user' });
-    expect(output.join('\n')).toContain('login:       managed in Portal');
-  });
-
-  it('clear credentials dry run reports no login', async () => {
-    const output: string[] = [];
-    await runEnvUpdate(
-      {
-        ...COMMON,
-        output: 'text',
-        dryRun: true,
-        projectId: PROJECT_ID,
-        name: 'demo',
-        clearCredentials: true,
-      },
-      { stdout: line => output.push(line), stderr: () => {} },
-    );
-    expect(output.join('\n')).toContain('login:       none');
+    await command.parseAsync(['get', 'demo', '--project', PROJECT_ID], { from: 'user' });
+    expect(output.join('\n')).toContain('signIn:      otp (inbox@mailslurp.xyz)');
   });
 
   it('get uses the name path', async () => {
@@ -404,7 +413,7 @@ describe('environment read and safe writes', () => {
       stdout: () => {},
       stderr: () => {},
     });
-    await command.parseAsync(['get', PROJECT_ID, 'pr 12/preview'], { from: 'user' });
+    await command.parseAsync(['get', 'pr 12/preview', '--project', PROJECT_ID], { from: 'user' });
     expect(calls[0]?.url).toContain(`/projects/${PROJECT_ID}/env/pr%2012%2Fpreview`);
   });
 
@@ -417,7 +426,7 @@ describe('environment read and safe writes', () => {
       stdout: line => output.push(line),
       stderr: () => {},
     });
-    await command.parseAsync(['get', PROJECT_ID, 'demo'], { from: 'user' });
+    await command.parseAsync(['get', 'demo', '--project', PROJECT_ID], { from: 'user' });
     expect(output.join('\n')).toContain('name:');
     expect(output.join('\n')).toContain(env().id);
     expect(output.join('\n')).not.toContain(SECRET);
@@ -472,7 +481,7 @@ describe('environment read and safe writes', () => {
       {
         credentialsPath,
         fetchImpl: makeFetch(calls, () => ({
-          body: { environment: env({ hasCredentials: false, username: null }) },
+          body: { environment: env({ signIn: { mode: 'account', username: null } }) },
         })),
         stdout: () => {},
         stderr: () => {},
@@ -595,7 +604,7 @@ describe('environment variables', () => {
     });
     const nextAction = (error as ApiError).nextAction;
     expect(nextAction).toContain(`was created without them`);
-    expect(nextAction).toContain(`testsprite project env update ${PROJECT_ID} demo --var`);
+    expect(nextAction).toContain(`testsprite project env update demo --var`);
     expect(nextAction).not.toContain('retry');
     expect(output).toEqual([]);
   });
@@ -659,6 +668,7 @@ describe('environment variables', () => {
     await command.parseAsync(
       [
         'create',
+        '--project',
         PROJECT_ID,
         '--name',
         'demo',
@@ -686,7 +696,17 @@ describe('environment variables', () => {
       stderr: () => {},
     });
     await command.parseAsync(
-      ['create', PROJECT_ID, '--name', 'demo', '--url', env().url, '--var', 'TOKEN_HINT=a=b=c'],
+      [
+        'create',
+        '--project',
+        PROJECT_ID,
+        '--name',
+        'demo',
+        '--url',
+        env().url,
+        '--var',
+        'TOKEN_HINT=a=b=c',
+      ],
       { from: 'user' },
     );
     expect(calls[1]?.body).toMatchObject({ variables: { TOKEN_HINT: 'a=b=c' } });
@@ -758,7 +778,7 @@ describe('environment variables', () => {
       stdout: line => output.push(line),
       stderr: () => {},
     });
-    await command.parseAsync(['get', PROJECT_ID, 'demo'], { from: 'user' });
+    await command.parseAsync(['get', 'demo', '--project', PROJECT_ID], { from: 'user' });
     expect(output.join('\n')).toContain('REGION=west');
     expect(output.join('\n')).toContain('TOKEN_HINT=a=b');
     expect(output.join('\n')).not.toContain('must-not-print');
@@ -803,7 +823,12 @@ describe('runEnvList', () => {
           body: {
             environments: [
               env(),
-              env({ name: 'local-dev', url: LOCAL_URL, isDefault: false, enableOtp: true }),
+              env({
+                name: 'local-dev',
+                url: LOCAL_URL,
+                isDefault: false,
+                signIn: { mode: 'otp', username: 'inbox@mailslurp.xyz' },
+              }),
             ],
           },
         })),
@@ -814,10 +839,46 @@ describe('runEnvList', () => {
     expect(text).toMatch(/NAME\s+DEFAULT\s+URL\s+AUTH\s+ACCOUNT/);
     expect(text).toContain('demo');
     expect(text).toContain('https://demo.example.com');
-    expect(text).toContain('account (credentials set)');
+    expect(text).toMatch(/demo\s.*account\s+qa\+demo@example\.com/);
     expect(text).toContain('local-dev');
     expect(text).toContain(LOCAL_URL);
-    expect(text).toContain('+otp');
+    expect(text).toMatch(/local-dev\s.*otp\s+inbox@mailslurp\.xyz/);
+  });
+
+  it('list reads an older server, which sends authMode and username, as signIn', async () => {
+    const { credentialsPath } = makeCreds();
+    const out: string[] = [];
+    const legacy = (over: Record<string, unknown>) => ({ ...env(), signIn: undefined, ...over });
+    await runEnvList(
+      { ...COMMON, output: 'text', projectId: PROJECT_ID },
+      {
+        credentialsPath,
+        fetchImpl: makeFetch([], () => ({
+          body: {
+            environments: [
+              legacy({
+                authMode: 'account',
+                hasCredentials: true,
+                username: 'qa@example.com',
+                enableOtp: false,
+              }),
+              legacy({
+                name: 'otp',
+                authMode: 'otp',
+                hasCredentials: false,
+                username: null,
+                enableOtp: true,
+              }),
+            ],
+          },
+        })),
+        stdout: l => out.push(l),
+      },
+    );
+    const text = out.join('\n');
+    expect(text).toMatch(/demo\s.*account\s+qa@example\.com/);
+    expect(text).toMatch(/otp\s.*otp\s+—/);
+    expect(text).not.toContain('credentials set');
   });
 
   it('shows the test-account username per environment, and never a password', async () => {
@@ -836,15 +897,13 @@ describe('runEnvList', () => {
                 name: 'local-harris',
                 url: LOCAL_URL,
                 isDefault: false,
-                username: 'harris@localhost.test',
+                signIn: { mode: 'account', username: 'harris@localhost.test' },
               }),
               // Nothing stored: the column has to say so rather than go blank.
               env({
                 name: 'public-docs',
                 isDefault: false,
-                authMode: 'public',
-                hasCredentials: false,
-                username: null,
+                signIn: { mode: 'public', username: null },
               }),
             ],
           },
@@ -957,11 +1016,11 @@ describe('runEnvCreate', () => {
     [{ otpChannel: ['email'] }, '--otp-channel'],
     [{ signIn: 'otp', otpChannel: ['push'] }, '--otp-channel'],
     [
-      { signIn: 'otp', local: '5173' },
+      { signIn: 'otp', url: LOCAL_URL },
       '--sign-in otp and --sign-in manual are not available for local environments',
     ],
     [
-      { signIn: 'manual', local: '5173' },
+      { signIn: 'manual', url: LOCAL_URL },
       '--sign-in otp and --sign-in manual are not available for local environments',
     ],
   ])(
@@ -998,14 +1057,13 @@ describe('runEnvCreate', () => {
     [{ username: '   ', password: SECRET }, '--username must not be empty or whitespace-only.'],
     [{ username: 'qa', password: '   ' }, '--password must not be empty or whitespace-only.'],
   ])('uses the sign-in refusal contract for credential flags %j', async (flags, nextAction) => {
-    for (const dryRun of [false, true]) {
+    {
       const { credentialsPath } = makeCreds();
       const calls: Call[] = [];
       const stdout: string[] = [];
       const error = await runEnvCreate(
         {
           ...COMMON,
-          dryRun,
           projectId: PROJECT_ID,
           name: 'staging',
           url: 'https://staging.example.com',
@@ -1065,7 +1123,10 @@ describe('runEnvCreate', () => {
     const deps = {
       credentialsPath,
       fetchImpl: makeFetch([], () => ({
-        body: { environment: env({ name: 'staging', authMode: signIn }), created: true },
+        body: {
+          environment: env({ name: 'staging', signIn: { mode: signIn, username: null } }),
+          created: true,
+        },
       })),
       stdout: (line: string) => stdout.push(line),
       stderr: (line: string) => stderr.push(line),
@@ -1107,75 +1168,7 @@ describe('runEnvCreate', () => {
     },
   );
 
-  it.each([
-    ['public', false, null, false],
-    ['otp', false, null, true],
-    ['manual', false, null, false],
-  ] as const)(
-    'previews --sign-in %s in the environment row',
-    async (signIn, hasCredentials, username, enableOtp) => {
-      const { credentialsPath } = makeCreds();
-      const calls: Call[] = [];
-      const stdout: string[] = [];
-      const result = await runEnvCreate(
-        {
-          ...COMMON,
-          output: 'text',
-          dryRun: true,
-          projectId: PROJECT_ID,
-          name: 'staging',
-          url: 'https://staging.example.com',
-          signIn,
-        },
-        {
-          credentialsPath,
-          fetchImpl: makeFetch(calls, () => ({ body: {} })),
-          stdout: line => stdout.push(line),
-          stderr: () => {},
-        },
-      );
-      expect(result.environment).toMatchObject({
-        authMode: signIn,
-        hasCredentials,
-        username,
-        enableOtp,
-      });
-      expect(stdout.join('\n')).toContain(
-        `login:       ${signIn === 'public' ? 'none' : 'managed in Portal'}`,
-      );
-      expect(calls).toEqual([]);
-    },
-  );
-
-  it('previews account credentials without reading the password file', async () => {
-    const { credentialsPath } = makeCreds();
-    const result = await runEnvCreate(
-      {
-        ...COMMON,
-        dryRun: true,
-        projectId: PROJECT_ID,
-        name: 'staging',
-        url: 'https://staging.example.com',
-        signIn: 'account',
-        username: 'qa@example.com',
-        passwordFile: '/missing',
-      },
-      {
-        credentialsPath,
-        fetchImpl: makeFetch([], () => ({ body: {} })),
-        stdout: () => {},
-        stderr: () => {},
-      },
-    );
-    expect(result.environment).toMatchObject({
-      authMode: 'account',
-      hasCredentials: true,
-      username: 'qa@example.com',
-      enableOtp: false,
-    });
-  });
-
-  it('POSTs { name, url, username, password, setDefault } with a cli-proj-env-create idempotency key', async () => {
+  it('POSTs { name, url, username, password, setDefault } and no idempotency key', async () => {
     const { credentialsPath } = makeCreds();
     const calls: Call[] = [];
     const created = env({ name: 'staging', url: 'https://staging.example.com', isDefault: true });
@@ -1207,7 +1200,7 @@ describe('runEnvCreate', () => {
       password: SECRET,
       setDefault: true,
     });
-    expect(call!.headers['idempotency-key']).toMatch(/^cli-proj-env-create-/);
+    expect(Object.keys(call!.headers).map(k => k.toLowerCase())).not.toContain('idempotency-key');
   });
 
   it('a local address tells the user to start the tunnel before plan, in text mode only', async () => {
@@ -1228,7 +1221,7 @@ describe('runEnvCreate', () => {
       output: 'text' as const,
       projectId: PROJECT_ID,
       name: 'local-dev',
-      local: '5173',
+      url: LOCAL_URL,
     };
     await runEnvCreate(opts, deps);
     expect(stderr).toContain(
@@ -1239,12 +1232,12 @@ describe('runEnvCreate', () => {
     await runEnvCreate({ ...opts, output: 'json' }, deps);
     expect(stderr.join('\n')).not.toContain('tunnel start');
     stderr.length = 0;
-    await runEnvCreate({ ...opts, local: undefined, url: 'https://staging.example.com' }, deps);
+    await runEnvCreate({ ...opts, url: 'https://staging.example.com' }, deps);
     expect(stderr.join('\n')).not.toContain('tunnel start');
   });
 
-  it('--local <port> builds the loopback URL, probes the port once, and sends the marker', async () => {
-    // An app on your own machine is named by its port. The CLI builds `http://127.0.0.1:<port>` and sends
+  it('a loopback --url probes the port once and sends the marker', async () => {
+    // An app on your own machine is named by its loopback URL. The CLI probes the port and sends
     // `originMode: 'local'` — the marker is what authorizes storing a loopback
     // address, and it lives on the environment the server creates.
     const { credentialsPath } = makeCreds();
@@ -1255,7 +1248,7 @@ describe('runEnvCreate', () => {
         ...COMMON,
         projectId: PROJECT_ID,
         name: 'local-dev',
-        local: '5173',
+        url: LOCAL_URL,
         username: 'dev',
         password: SECRET,
       },
@@ -1284,35 +1277,6 @@ describe('runEnvCreate', () => {
     });
   });
 
-  it.each([
-    ['localhost', 'http://localhost:5173'],
-    ['127.0.0.1', 'http://127.0.0.1:5173'],
-    ['::1', 'http://[::1]:5173'],
-    ['[::1]', 'http://[::1]:5173'],
-  ])('--local-host %s is stored as %s', async (localHost, url) => {
-    const { credentialsPath } = makeCreds();
-    const calls: Call[] = [];
-    await runEnvCreate(
-      {
-        ...COMMON,
-        projectId: PROJECT_ID,
-        name: 'local-dev',
-        local: '5173',
-        localHost,
-        skipPreflight: true,
-      },
-      {
-        credentialsPath,
-        fetchImpl: makeFetch(calls, () => ({
-          body: { environment: env({ name: 'local-dev', url }), created: true },
-        })),
-        stdout: () => {},
-        stderr: () => {},
-      },
-    );
-    expect(writes(calls)[0]!.body).toMatchObject({ url, originMode: 'local' });
-  });
-
   it.each(['http://localhost:5173', 'http://127.0.0.1:5173/', 'http://[::1]:5173'])(
     'a loopback --url (%s) sends the existing wire shape unchanged',
     async url => {
@@ -1320,18 +1284,13 @@ describe('runEnvCreate', () => {
       const calls: Call[] = [];
       const deps = {
         credentialsPath,
+        localPortProbeDeps: LISTENING,
         fetchImpl: makeFetch(calls, () => ({ body: { environment: env({ url }), created: true } })),
         stdout: () => {},
         stderr: () => {},
       };
-      await runEnvCreate(
-        { ...COMMON, projectId: PROJECT_ID, name: 'local-dev', url, skipPreflight: true },
-        deps,
-      );
-      await runEnvUpdate(
-        { ...COMMON, projectId: PROJECT_ID, name: 'local-dev', url, skipPreflight: true },
-        deps,
-      );
+      await runEnvCreate({ ...COMMON, projectId: PROJECT_ID, name: 'local-dev', url }, deps);
+      await runEnvUpdate({ ...COMMON, projectId: PROJECT_ID, name: 'local-dev', url }, deps);
       expect(writes(calls).map(call => call.body)).toEqual([
         { name: 'local-dev', url, originMode: 'local' },
         { url, originMode: 'local' },
@@ -1340,17 +1299,8 @@ describe('runEnvCreate', () => {
   );
 
   it.each([
-    [
-      { local: '5173', url: 'https://staging.example.com' },
-      '--local and --url are mutually exclusive',
-    ],
-    [
-      { localHost: 'localhost', url: 'https://staging.example.com' },
-      '--local-host requires --local',
-    ],
-    [{ local: '0' }, 'must be a port number between 1 and 65535'],
-    [{ local: 'abc' }, 'must be a port number between 1 and 65535'],
-    [{ local: '5173', localHost: '10.0.0.5' }, 'must name your own machine'],
+    [{ url: 'http://localhost:0' }, 'port between 1 and 65535'],
+    [{ url: 'http://localhost:5173?x=1' }, 'a query, fragment or credentials may not'],
   ])('refuses %j before TCP or HTTP', async (flags, explanation) => {
     const { credentialsPath } = makeCreds();
     const calls: Call[] = [];
@@ -1372,69 +1322,78 @@ describe('runEnvCreate', () => {
     expect(connect).not.toHaveBeenCalled();
   });
 
-  it('refuses a dead --local port before sending the environment; --skip-preflight dials nothing', async () => {
+  const DEAD = {
+    connect: vi.fn(async () => {
+      throw new Error('ECONNREFUSED');
+    }),
+  };
+  const DEAD_PORT_WARNING =
+    'Warning: nothing is listening on http://localhost:5173; start your app there before running tests on this environment.';
+
+  it.each(['text', 'json'] as const)(
+    'saves an environment on a dead loopback port and warns (%s)',
+    async output => {
+      const { credentialsPath } = makeCreds();
+      const calls: Call[] = [];
+      const stderr: string[] = [];
+      const res = await runEnvCreate(
+        { ...COMMON, output, projectId: PROJECT_ID, name: 'local-dev', url: LOCAL_URL },
+        {
+          credentialsPath,
+          localPortProbeDeps: DEAD,
+          fetchImpl: makeFetch(calls, () => ({
+            body: { environment: env({ name: 'local-dev', url: LOCAL_URL }), created: true },
+          })),
+          stdout: () => {},
+          stderr: line => stderr.push(line),
+        },
+      );
+      expect(res.environment.name).toBe('local-dev');
+      expect(writes(calls)).toHaveLength(1);
+      expect(writes(calls)[0]?.body).toMatchObject({ url: LOCAL_URL, originMode: 'local' });
+      expect(stderr).toContain(DEAD_PORT_WARNING);
+    },
+  );
+
+  it('moves an environment onto a dead loopback port and warns', async () => {
     const { credentialsPath } = makeCreds();
     const calls: Call[] = [];
-    const connect = vi.fn(async () => {
-      throw new Error('ECONNREFUSED');
-    });
-    const error = await runEnvCreate(
-      { ...COMMON, projectId: PROJECT_ID, name: 'local-dev', local: '5173' },
+    const stderr: string[] = [];
+    await runEnvUpdate(
+      { ...COMMON, projectId: PROJECT_ID, name: 'local-dev', url: LOCAL_URL },
       {
         credentialsPath,
-        localPortProbeDeps: { connect },
-        fetchImpl: makeFetch(calls, () => ({ body: {} })),
-        stdout: () => {},
-      },
-    ).catch(e => e as ApiError);
-    expect((error as ApiError).message).toBe(
-      'Nothing is listening on http://localhost:5173. Start your app first, or pass --skip-preflight.',
-    );
-    expect((error as ApiError).nextAction).toBe(
-      'Verify --local names the port your app listens on.',
-    );
-    expect(writes(calls)).toEqual([]);
-
-    connect.mockClear();
-    await runEnvCreate(
-      { ...COMMON, projectId: PROJECT_ID, name: 'local-dev', local: '5173', skipPreflight: true },
-      {
-        credentialsPath,
-        localPortProbeDeps: { connect },
+        localPortProbeDeps: DEAD,
         fetchImpl: makeFetch(calls, () => ({
           body: { environment: env({ name: 'local-dev', url: LOCAL_URL }), created: true },
         })),
         stdout: () => {},
-        stderr: () => {},
+        stderr: line => stderr.push(line),
       },
     );
-    expect(connect).not.toHaveBeenCalled();
-    expect(writes(calls)[0]!.body).toMatchObject({ url: LOCAL_URL, originMode: 'local' });
+    expect(writes(calls)).toHaveLength(1);
+    expect(stderr).toContain(DEAD_PORT_WARNING);
   });
 
-  it('a dead port given with --url names --url', async () => {
+  it('says nothing about the port when something listens', async () => {
     const { credentialsPath } = makeCreds();
-    const error = await runEnvCreate(
-      { ...COMMON, projectId: PROJECT_ID, name: 'local-dev', url: 'http://localhost:8001' },
+    const stderr: string[] = [];
+    await runEnvCreate(
+      { ...COMMON, output: 'json', projectId: PROJECT_ID, name: 'local-dev', url: LOCAL_URL },
       {
         credentialsPath,
-        localPortProbeDeps: {
-          connect: vi.fn(async () => {
-            throw new Error('ECONNREFUSED');
-          }),
-        },
-        fetchImpl: makeFetch([], () => ({ body: { id: PROJECT_ID, type: 'frontend' } })),
+        localPortProbeDeps: LISTENING,
+        fetchImpl: makeFetch([], () => ({
+          body: { environment: env({ name: 'local-dev', url: LOCAL_URL }), created: true },
+        })),
         stdout: () => {},
+        stderr: line => stderr.push(line),
       },
-    ).catch(e => e as ApiError);
-    expect((error as ApiError).nextAction).toBe('Verify --url names the port your app listens on.');
-    expect((error as ApiError).details).toMatchObject({ field: 'url' });
+    );
+    expect(stderr).toEqual([]);
   });
 
-  it.each([
-    [{ url: 'http://localhost:8000' }, 'url'],
-    [{ local: '8000' }, 'local'],
-  ])(
+  it.each([[{ url: 'http://localhost:8000' }, 'url']])(
     'refuses %j on a backend project before probing the port or sending the environment',
     async (flags, field) => {
       const { credentialsPath } = makeCreds();
@@ -1478,7 +1437,7 @@ describe('runEnvCreate', () => {
     const calls: Call[] = [];
     const connect = vi.fn(async () => {});
     await runEnvCreate(
-      { ...COMMON, projectId: PROJECT_ID, name: 'local-dev', local: '5173' },
+      { ...COMMON, projectId: PROJECT_ID, name: 'local-dev', url: LOCAL_URL },
       {
         credentialsPath,
         localPortProbeDeps: { connect },
@@ -1521,13 +1480,13 @@ describe('runEnvCreate', () => {
         ...COMMON,
         projectId: PROJECT_ID,
         name: 'local-dev',
-        local: '5173',
-        skipPreflight: true,
+        url: LOCAL_URL,
         username: 'dev',
         passwordFile: pwFile,
       },
       {
         credentialsPath,
+        localPortProbeDeps: LISTENING,
         fetchImpl: makeFetch(calls, () => ({
           body: { environment: env({ name: 'local-dev', url: LOCAL_URL }), created: true },
         })),
@@ -1549,13 +1508,13 @@ describe('runEnvCreate', () => {
           output,
           projectId: PROJECT_ID,
           name: 'local-dev',
-          local: '5173',
-          skipPreflight: true,
+          url: LOCAL_URL,
           username: 'dev',
           password: SECRET,
         },
         {
           credentialsPath,
+          localPortProbeDeps: LISTENING,
           fetchImpl: makeFetch([], () => ({
             body: { environment: env({ name: 'local-dev', url: LOCAL_URL }), created: true },
           })),
@@ -1580,13 +1539,13 @@ describe('runEnvCreate', () => {
           output,
           projectId: PROJECT_ID,
           name: 'local-dev',
-          local: '5173',
-          skipPreflight: true,
+          url: LOCAL_URL,
           username: 'dev',
           password: SECRET,
         },
         {
           credentialsPath,
+          localPortProbeDeps: LISTENING,
           fetchImpl: makeFetch([], () => ({
             body: {
               environment: { ...env({ name: 'local-dev', url: LOCAL_URL }), password: SECRET },
@@ -1615,13 +1574,13 @@ describe('runEnvCreate', () => {
         debug: true,
         projectId: PROJECT_ID,
         name: 'local-dev',
-        local: '5173',
-        skipPreflight: true,
+        url: LOCAL_URL,
         username: 'dev',
         password: SECRET,
       },
       {
         credentialsPath,
+        localPortProbeDeps: LISTENING,
         fetchImpl: makeFetch([], () => ({
           body: { environment: env({ name: 'local-dev', url: LOCAL_URL }), created: true },
         })),
@@ -1663,12 +1622,12 @@ describe('runEnvCreate', () => {
         ...COMMON,
         projectId: PROJECT_ID,
         name: 'local-dev',
-        local: '5173',
-        skipPreflight: true,
+        url: LOCAL_URL,
         setDefault: true,
       },
       {
         credentialsPath,
+        localPortProbeDeps: LISTENING,
         fetchImpl: makeFetch(calls, () => ({
           body: {
             environment: env({ name: 'local-dev', url: LOCAL_URL, isDefault: true }),
@@ -1693,7 +1652,7 @@ describe('runEnvCreate', () => {
           ...COMMON,
           projectId: PROJECT_ID,
           name: 'x',
-          local: '5173',
+          url: LOCAL_URL,
           password: SECRET,
           passwordFile: pwFile,
         },
@@ -1722,38 +1681,7 @@ describe('runEnvCreate', () => {
     expect((thrown as ApiError).exitCode).toBe(13);
   });
 
-  it('--dry-run prints a sample and neither dials nor requests', async () => {
-    const { credentialsPath } = makeCreds();
-    const calls: Call[] = [];
-    const out: string[] = [];
-    const connect = vi.fn(async () => {});
-    const res = await runEnvCreate(
-      {
-        ...COMMON,
-        dryRun: true,
-        projectId: PROJECT_ID,
-        name: 'local-dev',
-        local: '5173',
-        username: 'dev',
-        password: SECRET,
-      },
-      {
-        credentialsPath,
-        localPortProbeDeps: { connect },
-        fetchImpl: makeFetch(calls, () => ({ body: {} })),
-        stdout: l => out.push(l),
-        stderr: () => {},
-      },
-    );
-    expect(calls).toEqual([]);
-    expect(connect).not.toHaveBeenCalled();
-    expect(res.created).toBe(true);
-    expect(res.environment.name).toBe('local-dev');
-    expect(res.environment.url).toBe(LOCAL_URL);
-    expect(out.join('\n')).not.toContain(SECRET);
-  });
-
-  it('dry-run validates credential flags before printing the plan', async () => {
+  it('validates credential flags before any request', async () => {
     const { credentialsPath, dir } = makeCreds();
     const pwFile = join(dir, 'pw.txt');
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- writes into this test's own mkdtempSync temp dir, never user input.
@@ -1764,10 +1692,9 @@ describe('runEnvCreate', () => {
       runEnvCreate(
         {
           ...COMMON,
-          dryRun: true,
           projectId: PROJECT_ID,
           name: 'local-dev',
-          local: '5173',
+          url: LOCAL_URL,
           password: SECRET,
           passwordFile: pwFile,
         },
@@ -1779,37 +1706,9 @@ describe('runEnvCreate', () => {
         },
       ),
     ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
-    // No plan was printed and the password file was never read.
+    // Nothing was printed and the password file was never read.
     expect(out).toEqual([]);
     expect(calls).toEqual([]);
-  });
-
-  it('dry-run never prints the password', async () => {
-    for (const output of ['text', 'json'] as const) {
-      const { credentialsPath } = makeCreds();
-      const out: string[] = [];
-      const err: string[] = [];
-      await runEnvCreate(
-        {
-          ...COMMON,
-          output,
-          dryRun: true,
-          projectId: PROJECT_ID,
-          name: 'local-dev',
-          local: '5173',
-          username: 'dev',
-          password: SECRET,
-        },
-        {
-          credentialsPath,
-          fetchImpl: makeFetch([], () => ({ body: {} })),
-          stdout: l => out.push(l),
-          stderr: l => err.push(l),
-        },
-      );
-      expect(out.join('\n')).not.toContain(SECRET);
-      expect(err.join('\n')).not.toContain(SECRET);
-    }
   });
 });
 
@@ -1818,13 +1717,13 @@ describe('runEnvCreate', () => {
 // ---------------------------------------------------------------------------
 
 describe('runEnvUpdate', () => {
-  it('never prints the password — text or JSON, real path and dry-run, even if the server echoes it back', async () => {
+  it('never prints the password — text or JSON, even if the server echoes it back', async () => {
     for (const output of ['text', 'json'] as const) {
-      for (const dryRun of [false, true] as const) {
+      {
         const { credentialsPath } = makeCreds();
         const out: string[] = [];
         await runEnvUpdate(
-          { ...COMMON, output, dryRun, projectId: PROJECT_ID, name: 'demo', password: SECRET },
+          { ...COMMON, output, projectId: PROJECT_ID, name: 'demo', password: SECRET },
           {
             credentialsPath,
             fetchImpl: makeFetch([], () => ({
@@ -1876,7 +1775,9 @@ describe('runEnvUpdate', () => {
       {
         credentialsPath,
         fetchImpl: makeFetch([], () => ({
-          body: { environment: env({ hasCredentials: false, username: 'stale@example.com' }) },
+          body: {
+            environment: env({ signIn: { mode: 'account', username: 'stale@example.com' } }),
+          },
         })),
         stdout: () => {},
         stderr: () => {},
@@ -1933,7 +1834,7 @@ describe('runEnvUpdate', () => {
     ['account', 'text', false],
   ] as const)(
     'a --url change on a %s environment in %s mode warns about the captured session: %s',
-    async (authMode, output, warns) => {
+    async (mode, output, warns) => {
       const { credentialsPath } = makeCreds();
       const stderr: string[] = [];
       await runEnvUpdate(
@@ -1941,7 +1842,13 @@ describe('runEnvUpdate', () => {
         {
           credentialsPath,
           fetchImpl: makeFetch([], () => ({
-            body: { environment: env({ name: 'sso', authMode, url: 'https://new.example.com' }) },
+            body: {
+              environment: env({
+                name: 'sso',
+                signIn: { mode, username: null },
+                url: 'https://new.example.com',
+              }),
+            },
           })),
           stdout: () => {},
           stderr: (line: string) => stderr.push(line),
@@ -1968,15 +1875,17 @@ describe('runEnvUpdate', () => {
     expect(calls[0]!.method).toBe('PATCH');
     expect(calls[0]!.url).toContain(`/projects/${PROJECT_ID}/env/local-dev`);
     expect(calls[0]!.body).toEqual({ username: 'dev2', rename: 'local' });
-    expect(calls[0]!.headers['idempotency-key']).toMatch(/^cli-proj-env-update-/);
+    expect(Object.keys(calls[0]!.headers).map(k => k.toLowerCase())).not.toContain(
+      'idempotency-key',
+    );
   });
 
-  it('--local and loopback --url repoint an environment; an empty --url is refused', async () => {
+  it('a loopback --url repoints an environment; an empty --url is refused', async () => {
     const { credentialsPath } = makeCreds();
     const calls: Call[] = [];
     const connect = vi.fn(async () => {});
     await runEnvUpdate(
-      { ...COMMON, projectId: PROJECT_ID, name: 'demo', local: '5173' },
+      { ...COMMON, projectId: PROJECT_ID, name: 'demo', url: LOCAL_URL },
       {
         credentialsPath,
         localPortProbeDeps: { connect },
@@ -1990,9 +1899,10 @@ describe('runEnvUpdate', () => {
 
     const rawUrl = 'http://127.0.0.1:5173/';
     await runEnvUpdate(
-      { ...COMMON, projectId: PROJECT_ID, name: 'local-dev', url: rawUrl, skipPreflight: true },
+      { ...COMMON, projectId: PROJECT_ID, name: 'local-dev', url: rawUrl },
       {
         credentialsPath,
+        localPortProbeDeps: LISTENING,
         fetchImpl: makeFetch(calls, () => ({ body: { environment: env({ url: rawUrl }) } })),
         stdout: () => {},
         stderr: () => {},
@@ -2036,7 +1946,7 @@ describe('runEnvUpdate', () => {
     expect(calls[0]!.url).toContain('/env/pr%2012%2Fpreview');
   });
 
-  it('dry-run also validates credential flags before printing the plan', async () => {
+  it('also validates credential flags before any request', async () => {
     const { credentialsPath, dir } = makeCreds();
     const pwFile = join(dir, 'pw.txt');
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- writes into this test's own mkdtempSync temp dir, never user input.
@@ -2047,7 +1957,6 @@ describe('runEnvUpdate', () => {
       runEnvUpdate(
         {
           ...COMMON,
-          dryRun: true,
           projectId: PROJECT_ID,
           name: 'demo',
           password: SECRET,
@@ -2083,6 +1992,100 @@ describe('runEnvDelete', () => {
     expect(calls).toEqual([]);
   });
 
+  describe('--dry-run', () => {
+    const impact = {
+      name: 'staging',
+      isDefault: false,
+      schedules: [{ id: 'sch_1', name: 'Nightly' }],
+      testLists: [{ id: 'tl_1', name: 'Smoke' }],
+    };
+    const preview = async (
+      output: 'text' | 'json',
+      handler: Parameters<typeof makeFetch>[1] = () => ({ body: impact }),
+    ) => {
+      const { credentialsPath } = makeCreds();
+      const calls: Call[] = [];
+      const out: string[] = [];
+      // No --confirm anywhere: a preview deletes nothing, so it needs none.
+      const result = runEnvDeletePreview(
+        { ...COMMON, output, projectId: PROJECT_ID, name: 'staging' },
+        {
+          credentialsPath,
+          fetchImpl: makeFetch(calls, handler),
+          stdout: l => out.push(l),
+          stderr: () => {},
+        },
+      );
+      return { result, calls, out };
+    };
+
+    it('reads what points at the environment and deletes nothing', async () => {
+      const { result, calls, out } = await preview('text');
+      await result;
+      expect(calls.map(c => `${c.method} ${new URL(c.url).pathname}`)).toEqual([
+        `GET /api/cli/v1/projects/${PROJECT_ID}/env/staging/delete-impact`,
+      ]);
+      expect(calls[0]!.headers['idempotency-key']).toBeUndefined();
+      expect(out.join('\n')).toBe(
+        [
+          '[dry-run] Nothing was deleted.',
+          'Deleting environment staging would remove its stored credentials. Still pointing at it:',
+          '  1 schedule pinned to it:',
+          '    Nightly (sch_1)',
+          '  1 test list mapped to it:',
+          '    Smoke (tl_1)',
+        ].join('\n'),
+      );
+    });
+
+    it('JSON is the server answer under dryRun: true', async () => {
+      const { result, out } = await preview('json');
+      await result;
+      expect(JSON.parse(out.join('\n'))).toEqual({ dryRun: true, ...impact });
+    });
+
+    it('says a default environment would be refused, and still exits 0', async () => {
+      const { result, out } = await preview('text', () => ({
+        body: { ...impact, isDefault: true },
+      }));
+      await expect(result).resolves.toMatchObject({ isDefault: true });
+      expect(out.join('\n')).toContain('is the project default, so the delete would be refused');
+    });
+
+    it('a server without the route: UNSUPPORTED, and no DELETE in its place', async () => {
+      const { result, calls } = await preview('text', call => ({
+        status: 404,
+        body: {
+          message: `Cannot GET ${new URL(call.url).pathname}`,
+          error: 'Not Found',
+          statusCode: 404,
+        },
+      }));
+      await expect(result).rejects.toMatchObject({
+        code: 'UNSUPPORTED',
+        exitCode: 7,
+        message: 'This server cannot preview `testsprite project env delete` yet.',
+      });
+      expect(calls.every(c => c.method === 'GET')).toBe(true);
+    });
+
+    it('an unknown environment stays NOT_FOUND', async () => {
+      const { result } = await preview('text', () => ({
+        status: 404,
+        body: {
+          error: {
+            code: 'NOT_FOUND',
+            message: 'No environment named staging.',
+            nextAction: 'List them.',
+            requestId: 'req_1',
+            details: { resource: 'environment', id: 'staging' },
+          },
+        },
+      }));
+      await expect(result).rejects.toMatchObject({ code: 'NOT_FOUND', exitCode: 4 });
+    });
+  });
+
   it.each(['..', '.'])('refuses the name %s and sends no request', async name => {
     const { credentialsPath } = makeCreds();
     const calls: Call[] = [];
@@ -2095,7 +2098,7 @@ describe('runEnvDelete', () => {
     expect(calls).toEqual([]);
   });
 
-  it('DELETEs /projects/{id}/env/{name} with an idempotency key', async () => {
+  it('DELETEs /projects/{id}/env/{name} with no idempotency key', async () => {
     const { credentialsPath } = makeCreds();
     const calls: Call[] = [];
     const out: string[] = [];
@@ -2110,7 +2113,9 @@ describe('runEnvDelete', () => {
     );
     expect(calls[0]!.method).toBe('DELETE');
     expect(calls[0]!.url).toContain(`/projects/${PROJECT_ID}/env/local-dev`);
-    expect(calls[0]!.headers['idempotency-key']).toMatch(/^cli-proj-env-delete-/);
+    expect(Object.keys(calls[0]!.headers).map(k => k.toLowerCase())).not.toContain(
+      'idempotency-key',
+    );
     expect(out.join('\n')).toContain('deleted: local-dev');
   });
 
@@ -2168,7 +2173,9 @@ describe('runEnvSetDefault', () => {
     );
     expect(calls[0]!.method).toBe('POST');
     expect(calls[0]!.url).toContain(`/projects/${PROJECT_ID}/env/staging/default`);
-    expect(calls[0]!.headers['idempotency-key']).toMatch(/^cli-proj-env-set-default-/);
+    expect(Object.keys(calls[0]!.headers).map(k => k.toLowerCase())).not.toContain(
+      'idempotency-key',
+    );
     expect(out.join('\n')).toContain('default:     yes');
   });
 });
@@ -2191,11 +2198,10 @@ describe('environment compatibility contracts', () => {
       `id:          ${env().id}`,
       'default:     yes',
       `url:         ${env().url}`,
-      'auth:        account (credentials set)',
-      `account:     ${env().username}`,
+      `signIn:      account (${env().signIn.username})`,
       `updatedAt:   ${env().updatedAt}`,
+      'variables:   0',
     ]);
-    expect(output[0]?.split('\n')[7]).toBe('login:       username+password (qa+demo@example.com)');
   });
 
   it('reports an unavailable environment detail route as an unsupported old server', async () => {
@@ -2267,7 +2273,7 @@ describe('environment compatibility contracts', () => {
   );
 
   it.each(['create', 'update', 'set-default'] as const)(
-    '%s retries one transient conflict with the same idempotency key',
+    '%s retries one transient conflict, with no idempotency key',
     async operation => {
       const { credentialsPath } = makeCreds();
       const calls: Call[] = [];
@@ -2294,7 +2300,10 @@ describe('environment compatibility contracts', () => {
       }
       expect(thrown).toBeUndefined();
       expect(calls).toHaveLength(2);
-      expect(calls[0]?.headers['idempotency-key']).toBe(calls[1]?.headers['idempotency-key']);
+      for (const call of calls)
+        expect(Object.keys(call.headers).map(k => k.toLowerCase())).not.toContain(
+          'idempotency-key',
+        );
     },
   );
 });
@@ -2426,7 +2435,7 @@ describe('environment capability probe fallbacks', () => {
                   environment: env({
                     name: 'preview',
                     url: 'https://preview.example.com',
-                    username: 'preview-user',
+                    signIn: { mode: 'account', username: 'preview-user' },
                     variables: undefined,
                   }),
                 },
@@ -2440,7 +2449,7 @@ describe('environment capability probe fallbacks', () => {
     expect((error as ApiError).message).toContain("environment 'preview' was updated");
     expect((error as ApiError).message).toContain('--rename / --url / --username applied');
     expect((error as ApiError).nextAction).toContain(
-      `testsprite project env update ${PROJECT_ID} preview --var KEY=VALUE`,
+      `testsprite project env update preview --var KEY=VALUE`,
     );
     expect((error as ApiError).nextAction).not.toContain('staging --var');
     expect((error as ApiError).nextAction).not.toContain('REGION=west');
@@ -2462,7 +2471,7 @@ describe('environment capability probe fallbacks', () => {
             ? errorEnvelope('FORBIDDEN', 403)
             : {
                 body: {
-                  environment: env({ name: 'staging', hasCredentials: true, variables: undefined }),
+                  environment: env({ name: 'staging', variables: undefined }),
                 },
               },
         ),
@@ -2475,7 +2484,7 @@ describe('environment capability probe fallbacks', () => {
       '--password was supplied; its stored value is not returned',
     );
     expect((error as ApiError).nextAction).toContain(
-      `testsprite project env update ${PROJECT_ID} staging --var KEY=VALUE`,
+      `testsprite project env update staging --var KEY=VALUE`,
     );
     expect(JSON.stringify(error)).not.toContain(password);
     expect(output.join('\n')).not.toContain(password);
@@ -2539,50 +2548,44 @@ describe('dot environment names are refused by every verb', () => {
 
   const verbs: Array<{
     label: string;
-    run: (name: string, dryRun: boolean, deps: Record<string, unknown>) => Promise<unknown>;
+    run: (name: string, deps: Record<string, unknown>) => Promise<unknown>;
   }> = [
     {
       label: 'get',
-      run: (name, dryRun, deps) =>
-        runEnvGet({ ...COMMON, dryRun, projectId: PROJECT_ID, name }, deps),
+      run: (name, deps) => runEnvGet({ ...COMMON, projectId: PROJECT_ID, name }, deps),
     },
     {
       label: 'create',
-      run: (name, dryRun, deps) =>
-        runEnvCreate({ ...COMMON, dryRun, projectId: PROJECT_ID, name }, deps),
+      run: (name, deps) => runEnvCreate({ ...COMMON, projectId: PROJECT_ID, name }, deps),
     },
     {
       label: 'update',
-      run: (name, dryRun, deps) =>
-        runEnvUpdate({ ...COMMON, dryRun, projectId: PROJECT_ID, name, username: 'u' }, deps),
+      run: (name, deps) =>
+        runEnvUpdate({ ...COMMON, projectId: PROJECT_ID, name, username: 'u' }, deps),
     },
     {
       label: 'update --rename',
-      run: (name, dryRun, deps) =>
-        runEnvUpdate(
-          { ...COMMON, dryRun, projectId: PROJECT_ID, name: 'demo', rename: name },
-          deps,
-        ),
+      run: (name, deps) =>
+        runEnvUpdate({ ...COMMON, projectId: PROJECT_ID, name: 'demo', rename: name }, deps),
     },
     {
       label: 'delete',
-      run: (name, dryRun, deps) =>
-        runEnvDelete({ ...COMMON, dryRun, projectId: PROJECT_ID, name, confirm: true }, deps),
+      run: (name, deps) =>
+        runEnvDelete({ ...COMMON, projectId: PROJECT_ID, name, confirm: true }, deps),
     },
     {
       label: 'set-default',
-      run: (name, dryRun, deps) =>
-        runEnvSetDefault({ ...COMMON, dryRun, projectId: PROJECT_ID, name }, deps),
+      run: (name, deps) => runEnvSetDefault({ ...COMMON, projectId: PROJECT_ID, name }, deps),
     },
   ];
 
   for (const { label, run } of verbs) {
     for (const name of dotNames) {
-      for (const dryRun of [false, true]) {
-        it(`${label} "${name}"${dryRun ? ' --dry-run' : ''} exits 5 and sends no request`, async () => {
+      {
+        it(`${label} "${name}" exits 5 and sends no request`, async () => {
           const { credentialsPath } = makeCreds();
           const calls: Call[] = [];
-          const err = await run(name, dryRun, {
+          const err = await run(name, {
             credentialsPath,
             fetchImpl: makeFetch(calls, () => ({ body: {} })),
             stdout: () => {},
@@ -2654,7 +2657,7 @@ describe('API sign-in flags', () => {
     ...overrides,
   });
   const backendEnv = (overrides: Partial<Api> = {}) =>
-    env({ authMode: 'public', hasCredentials: false, username: null, api: api(overrides) });
+    env({ signIn: { mode: 'public', username: null }, api: api(overrides) });
 
   function writeFile(name: string, content: string): string {
     const dir = mkdtempSync(join(tmpdir(), 'cli-env-auth-'));
@@ -2725,13 +2728,10 @@ describe('API sign-in flags', () => {
     }
   });
 
-  it('refuses malformed Basic credentials without echoing them, including on an inline dry run', async () => {
+  it('refuses malformed Basic credentials without echoing them', async () => {
     const invalid = 'not-a-secret-token';
     const calls: Call[] = [];
-    for (const flags of [
-      { credential: invalid, dryRun: true },
-      { credentialFile: writeFile('bad', invalid) },
-    ]) {
+    for (const flags of [{ credential: invalid }, { credentialFile: writeFile('bad', invalid) }]) {
       const output: string[] = [];
       const result = runEnvCreate(
         {
@@ -2855,7 +2855,7 @@ describe('API sign-in flags', () => {
     expect(err).toEqual([]);
   });
 
-  it('refuses bad flags and bad files before any request; dry-run reads no file', async () => {
+  it('refuses bad flags and bad files before any request', async () => {
     const missing = join(tmpdir(), 'cli-env-auth-missing', 'token.txt');
     const cases: Array<Record<string, unknown>> = [
       { auth: 'public' },
@@ -2891,43 +2891,10 @@ describe('API sign-in flags', () => {
       ).rejects.toMatchObject({ code: 'VALIDATION_ERROR', exitCode: 5 });
       expect(calls).toEqual([]);
     }
-
-    const { credentialsPath } = makeCreds();
-    const dry = await runEnvUpdate(
-      {
-        ...COMMON,
-        dryRun: true,
-        projectId: PROJECT_ID,
-        name: 'demo',
-        auth: 'bearer',
-        credentialFile: missing,
-        header: ['X-Org: 1', 'X-Token: s'],
-      },
-      { credentialsPath, stdout: () => {}, stderr: () => {} },
-    );
-    expect(dry.environment.api).toMatchObject({
-      auth: 'bearer',
-      credentialSet: true,
-      headers: { 'X-Org': null, 'X-Token': null },
-    });
-    expect(JSON.stringify(dry)).not.toContain("'s'");
-    await expect(
-      runEnvUpdate(
-        {
-          ...COMMON,
-          dryRun: true,
-          projectId: PROJECT_ID,
-          name: 'demo',
-          auth: 'none',
-          credential: TOKEN,
-        },
-        { credentialsPath, stdout: () => {}, stderr: () => {} },
-      ),
-    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
   });
 
   it('create needs a type for a credential, and sends the sign-in fields with the new environment', async () => {
-    for (const dryRun of [false, true]) {
+    {
       for (const flags of [{ credential: TOKEN }, { auth: 'none', credential: TOKEN }]) {
         const { credentialsPath } = makeCreds();
         const calls: Call[] = [];
@@ -2935,7 +2902,6 @@ describe('API sign-in flags', () => {
           runEnvCreate(
             {
               ...COMMON,
-              dryRun,
               projectId: PROJECT_ID,
               name: 'staging',
               url: 'https://api.example.com',
@@ -3050,6 +3016,60 @@ describe('API sign-in flags', () => {
       '  X-Token: <set>',
     ]) {
       expect(printed).toContain(line);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Which project: --project, else TESTSPRITE_PROJECT_ID, else this folder's
+// ---------------------------------------------------------------------------
+
+describe('project env — which project', () => {
+  const noGit = () => ({ ok: false, stdout: '' });
+  const PROJECT_LINE = `Project: Checkout (${PROJECT_ID}), the one last used in this folder; pass --project for another.`;
+
+  function harness(
+    processEnv: NodeJS.ProcessEnv,
+    projectLookup: { status?: number; body: unknown },
+  ) {
+    const { credentialsPath } = makeCreds();
+    const calls: Call[] = [];
+    const stderr: string[] = [];
+    const folder = mkdtempSync(join(tmpdir(), 'ts-env-project-'));
+    const command = createProjectEnvCommand({
+      credentialsPath,
+      env: processEnv,
+      cwd: folder,
+      git: noGit,
+      fetchImpl: makeFetch(calls, call =>
+        /\/env\/[^/]+$/.test(call.url)
+          ? { body: { environment: env() } }
+          : /\/projects\/[^/]+$/.test(call.url)
+            ? projectLookup
+            : { body: { environments: [] } },
+      ),
+      stdout: () => {},
+      stderr: line => stderr.push(line),
+    });
+    return { command, calls, stderr, folder };
+  }
+
+  it("falls back to the folder's project and names it on stderr", async () => {
+    const h = harness({}, { body: { name: 'Checkout' } });
+    rememberProject(h.folder, PROJECT_ID);
+    await h.command.parseAsync(['list'], { from: 'user' });
+    expect(h.calls.map(c => c.url)).toEqual([
+      `http://localhost:13504/api/cli/v1/projects/${PROJECT_ID}`,
+      `http://localhost:13504/api/cli/v1/projects/${PROJECT_ID}/env`,
+    ]);
+    expect(h.stderr).toContain(PROJECT_LINE);
+  });
+
+  it('every verb takes --project and no project argument', () => {
+    const envCmd = createProjectEnvCommand();
+    for (const verb of envCmd.commands) {
+      expect(verb.options.map(o => o.long)).toContain('--project');
+      expect(verb.registeredArguments.map(a => a.name())).not.toContain('project-id');
     }
   });
 });

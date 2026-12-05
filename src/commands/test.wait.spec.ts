@@ -33,7 +33,7 @@ const snapshot = (id: string, status = 'finished', statuses = ['PASSED']) => ({
     created: '2026-11-15T00:00:00Z',
     modified: '2026-11-15T00:00:00Z',
     targetUrl: null,
-    dashboardUrl: 'https://portal.example/run',
+    portalUrl: 'https://portal.example/run',
   },
   results: statuses.map((testStatus, index) =>
     resultLine({
@@ -138,7 +138,7 @@ describe('run wait: native run snapshots', () => {
     expect(h.doc().runs[0]).toMatchObject({
       runId: 'e1',
       status: 'finished',
-      dashboardUrl: 'https://portal.example/run',
+      portalUrl: 'https://portal.example/run',
     });
     expect(h.doc().summary).toEqual({
       total: 1,
@@ -148,29 +148,29 @@ describe('run wait: native run snapshots', () => {
       skipped: 0,
     });
   });
-  it("prints each run's Dashboard link under its results in the text card", async () => {
+  it("prints each run's portalUrl link under its results in the text card", async () => {
     const h = harness((id: string) => {
       const body = snapshot(id);
       return json({
         ...body,
-        run: { ...body.run, dashboardUrl: `https://portal.example/run/${id}` },
+        run: { ...body.run, portalUrl: `https://portal.example/run/${id}` },
       });
     });
     await h.wait(['e1', 'e2'], { output: 'text' });
     expect(h.stdout.join('\n').split('\n')).toEqual([
       'Run e1',
       '  e1-0  Test case-0  passed',
-      '  Dashboard: https://portal.example/run/e1',
+      '  portalUrl: https://portal.example/run/e1',
       'Run e2',
       '  e2-0  Test case-0  passed',
-      '  Dashboard: https://portal.example/run/e2',
+      '  portalUrl: https://portal.example/run/e2',
       '2/2 passed, 0 failed, 0 timed out',
     ]);
   });
-  it('prints no Dashboard line for a run the server gave no link', async () => {
+  it('prints no portalUrl line for a run the server gave no link', async () => {
     const h = harness((id: string) => {
       const body = snapshot(id);
-      return json({ ...body, run: { ...body.run, dashboardUrl: null } });
+      return json({ ...body, run: { ...body.run, portalUrl: null } });
     });
     await h.wait(['e1'], { output: 'text' });
     expect(h.stdout.join('\n').split('\n')).toEqual([
@@ -178,28 +178,6 @@ describe('run wait: native run snapshots', () => {
       '  e1-0  Test case-0  passed',
       '1/1 passed, 0 failed, 0 timed out',
     ]);
-  });
-  it('previews each distinct read without fetching or simulating a verdict', async () => {
-    const h = harness();
-    await h.wait(['r/1', 'r/1', 'two'], { dryRun: true });
-    expect(h.calls).toHaveLength(0);
-    expect(h.doc()).toMatchObject({
-      dryRun: true,
-      runs: [],
-      results: [],
-      requests: [
-        {
-          method: 'GET',
-          path: '/api/cli/v1/results?run=r%2F1&status=passed,failed,running,blocked,cancelled',
-        },
-        {
-          method: 'GET',
-          path: '/api/cli/v1/results?run=two&status=passed,failed,running,blocked,cancelled',
-        },
-      ],
-      summary: { total: 0, passed: 0, failed: 0, skipped: 0, timedOut: 0 },
-    });
-    expect(h.doc().summary).not.toHaveProperty('results');
   });
   it('keeps input run order and deduplicates repeated runs', async () => {
     const h = harness();

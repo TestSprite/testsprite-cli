@@ -16,10 +16,8 @@
  * up in the request body and are never echoed — not by the server, not by any
  * renderer here.
  */
-import { randomUUID } from 'node:crypto';
-import { Command, Option } from 'commander';
+import { Command } from 'commander';
 import {
-  emitDryRunBanner,
   makeHttpClient,
   parseRequestTimeoutFlag,
   type CommonOptions,
@@ -28,17 +26,19 @@ import { resolveProfileName } from '../lib/config.js';
 import { ApiError, InterruptError } from '../lib/errors.js';
 import type { HttpClient } from '../lib/http.js';
 import { GLOBAL_OPTS_HINT, Output, resolveOutputMode, type OutputMode } from '../lib/output.js';
+import {
+  previewRequest,
+  renderEnvironmentDeleteImpact,
+  type EnvironmentDeleteImpact,
+} from '../lib/preview.js';
 import { basicAuthToken, BASIC_AUTH_FORMAT } from '../lib/basic-auth.js';
 import { readSecretFileGuarded } from '../lib/secret-file.js';
-import {
-  assertStoredLocalTargetListening,
-  buildLocalTargetUrl,
-  parseStoredLocalTarget,
-} from '../lib/local-target.js';
+import { parseStoredLocalTarget, storedLocalTargetWarning } from '../lib/local-target.js';
 import { assertNotLocal } from '../lib/target-url.js';
 import { renderTextTable, type TextTableColumn } from '../lib/text-table.js';
-import { assertIdempotencyKey } from '../lib/validate.js';
 import type { ProjectDeps } from './project.js';
+import { readRepository, runGit } from '../lib/conversation/change.js';
+import { PROJECT_OPTION_HELP, selectProject } from '../lib/conversation/context.js';
 import {
   parseSessionTtl,
   parseSignInMode,
@@ -46,6 +46,8 @@ import {
   validateSignInFlags,
 } from './project-sign-in.js';
 import { terminalSafeLine, terminalSafeWriter } from '../lib/terminal-text.js';
+import { environmentsWithSignIn } from '../lib/environment-sign-in.js';
+import { recordTelemetryExtras } from '../lib/telemetry.js';
 
 // ---------------------------------------------------------------------------
 // Wire types — `GET|POST /projects/{id}/env`, `GET|PATCH|DELETE /projects/{id}/env/{name}`,
@@ -62,18 +64,8 @@ export interface CliProjectEnvironment {
    */
   url: string;
   isDefault: boolean;
-  /**
-   * How a run signs in: `account` (the stored test account), `otp` (a one-time
-   * code account), `manual` (a human-captured Google/SSO session, set up in the
-   * Portal) or `public` (no sign-in). Open string, rendered verbatim, so a mode
-   * added server-side shows up without a CLI release.
-   */
-  authMode: string;
-  /** Whether a test-account username/password is stored. The password is never returned. */
-  hasCredentials: boolean;
-  /** The test-account username this environment signs in with; `null` when none is stored. */
-  username: string | null;
-  enableOtp: boolean;
+  /** How a run signs in: the mode, the account it uses and, for `manual`, the captured session. */
+  signIn: CliSignIn;
   updatedAt: string;
   variables?: Record<string, string>;
   /**
@@ -87,19 +79,36 @@ export interface CliProjectEnvironment {
    * manual login is captured. Absent from older servers; `null` when none resolves.
    */
   portalUrl?: string | null;
-  /** Manual environments only: the login a run would use now. Absent from older servers. */
-  manualLogin?: CliManualLogin;
+}
+
+/** How a run signs in to an environment, as the server reports it. */
+export interface CliSignIn {
+  /**
+   * `account` (the stored test account), `otp` (a one-time-code account),
+   * `manual` (a human-captured Google/SSO session, set up in the Portal) or
+   * `public` (no sign-in). Open string, rendered verbatim, so a mode added
+   * server-side shows up without a CLI release.
+   */
+  mode: string;
+  /**
+   * The account the mode signs in with: the stored test-account username, or
+   * the inbox provisioned for a one-time-code account; `null` when the mode
+   * keeps none. The password is never returned.
+   */
+  username: string | null;
+  /** Manual environments only: the login a run would use now. */
+  session?: CliSignInSession;
 }
 
 /** A manual environment's captured login, by the rule a run applies before it starts. */
-export interface CliManualLogin {
+export interface CliSignInSession {
   /** `valid`, `never` (nobody has logged in yet) or `expired`. Open string, rendered verbatim. */
-  session: string;
+  state: string;
   capturedAt: string | null;
   /** `null` until a login is captured, and for a login that never expires. */
   expiresAt: string | null;
   /** How long a captured login is reused, counted from the capture; `-1` never expires. */
-  sessionReuseTtlSeconds: number;
+  ttlSeconds: number;
 }
 
 /** How runs on a backend environment sign in to the API under test, as the agent's doc says it. */
@@ -165,7 +174,6 @@ function resolveCommonOptions(command: Command, env?: NodeJS.ProcessEnv): Common
     endpointUrl: globals.endpointUrl,
     debug: globals.debug ?? false,
     verbose: globals.verbose ?? false,
-    dryRun: globals.dryRun ?? false,
     requestTimeoutMs: parseRequestTimeoutFlag(globals.requestTimeout),
   };
 }
@@ -185,6 +193,31 @@ function makeOutput(mode: OutputMode, deps: ProjectDeps): Output {
 
 function stderrOf(deps: ProjectDeps): (line: string) => void {
   return terminalSafeWriter(deps.stderr);
+}
+
+/**
+ * The project a `project env` command works on: `--project`, else
+ * `TESTSPRITE_PROJECT_ID`, else the one last used in this folder (its
+ * repository's root, else the working directory), named on stderr then.
+ */
+async function projectOf(
+  flag: string | undefined,
+  opts: CommonOptions,
+  deps: ProjectDeps,
+): Promise<string> {
+  const cwd = deps.cwd ?? process.cwd();
+  return selectProject(flag, {
+    env: deps.env,
+    root: () => readRepository(cwd, deps.git ?? runGit)?.root ?? cwd,
+    output: opts.output,
+    stderr: stderrOf(deps),
+    name: async projectId =>
+      (
+        await makeClient(opts, deps).get<{ name: string }>(
+          `/projects/${encodeURIComponent(projectId)}`,
+        )
+      ).name,
+  });
 }
 
 function localValidationError(message: string, field?: string): ApiError {
@@ -341,10 +374,7 @@ function confirmRequestedEffects(
   },
 ): void {
   const unapplied: string[] = [];
-  if (
-    requested.clearCredentials &&
-    (environment?.hasCredentials !== false || environment.username)
-  ) {
+  if (requested.clearCredentials && environment?.signIn.username !== null) {
     unapplied.push('--clear-credentials');
   }
   if (requested.variables !== undefined) {
@@ -375,9 +405,9 @@ function confirmRequestedEffects(
       : '');
   const retryFlags = unapplied.map(flag => (flag === '--var' ? '--var KEY=VALUE' : flag)).join(' ');
   const nextAction = created
-    ? `${message} After the server is upgraded, run: testsprite project env update ${created.projectId} ${created.name} ${retryFlags}`
+    ? `${message} After the server is upgraded, run: testsprite project env update ${created.name} ${retryFlags}`
     : updated
-      ? `${message} After the server is upgraded, run: testsprite project env update ${updated.projectId} ${updated.name} ${retryFlags}${urlMayHaveChanged ? ' URL may already have been applied.' : ''}`
+      ? `${message} After the server is upgraded, run: testsprite project env update ${updated.name} ${retryFlags}${urlMayHaveChanged ? ' URL may already have been applied.' : ''}`
       : `${message}${urlMayHaveChanged ? ' URL may already have been applied.' : ''}`;
   throw ApiError.fromEnvelope({
     error: {
@@ -392,9 +422,7 @@ function confirmRequestedEffects(
 
 /**
  * Pure validation for `--password` / `--password-file`: mutual exclusion and
- * non-empty inline value. No filesystem I/O — safe to call before a
- * `--dry-run` early return, which must never touch the filesystem even when
- * `--password-file` is present (see `resolvePassword`).
+ * non-empty inline value. No filesystem I/O (see `resolvePassword`).
  */
 function assertPasswordFlagsValid(opts: { password?: string; passwordFile?: string }): void {
   if (opts.password !== undefined && opts.passwordFile !== undefined) {
@@ -471,14 +499,11 @@ function collectHeaders(lines: string[], where: string, into: Record<string, str
 }
 
 /**
- * Every check that needs no file read, so `--dry-run` still runs it: the
+ * Every check that needs no file read: the
  * `--header` lines parse and the flags agree with each other. A new
  * environment has no stored type for a credential to attach to.
  */
-function assertApiAuthFlagsValid(
-  opts: ApiAuthFlags & { dryRun?: boolean },
-  creating: boolean,
-): void {
+function assertApiAuthFlagsValid(opts: ApiAuthFlags, creating: boolean): void {
   if (opts.auth !== undefined && !(API_AUTHS as readonly string[]).includes(opts.auth)) {
     throw localValidationError(`--auth must be one of: ${API_AUTHS.join(', ')}.`);
   }
@@ -487,14 +512,6 @@ function assertApiAuthFlagsValid(
   }
   if (opts.credential !== undefined && opts.credential.trim().length === 0) {
     throw localValidationError('--credential must not be empty or whitespace-only');
-  }
-  if (
-    opts.auth === 'basic' &&
-    opts.credential !== undefined &&
-    opts.dryRun &&
-    !basicAuthToken(opts.credential)
-  ) {
-    throw localValidationError(BASIC_AUTH_FORMAT);
   }
   const credentialGiven = opts.credential !== undefined || opts.credentialFile !== undefined;
   if (opts.auth === 'none' && credentialGiven) {
@@ -568,47 +585,15 @@ function resolveApiAuthBody(opts: ApiAuthFlags): Record<string, unknown> {
 }
 
 /**
- * What `get` will show once the flags apply, for `--dry-run`. No file is
- * read, and every header is shown as set: a dry run's output may land in a
- * log, and the server decides which values are secret.
- */
-function sampleApi(opts: ApiAuthFlags, url: string): CliApiEnvironment | undefined {
-  if (apiAuthFlagNames(opts).length === 0) return undefined;
-  const headers: Record<string, string> = {};
-  collectHeaders(opts.header ?? [], '--header', headers);
-  return {
-    url,
-    auth: opts.autoAuthFile !== undefined ? 'login' : (opts.auth ?? 'none'),
-    loginUrl: '',
-    loginMethod: '',
-    loginContentType: '',
-    loginBody: '',
-    username: '',
-    tokenPath: '',
-    tokenUrl: '',
-    clientId: '',
-    scope: '',
-    region: '',
-    inject: '',
-    headers: Object.fromEntries(Object.keys(headers).map(name => [name, null])),
-    credentialSet: opts.credential !== undefined || opts.credentialFile !== undefined,
-    passwordSet: false,
-    clientSecretSet: false,
-    refreshTokenSet: false,
-    authError: '',
-  };
-}
-
-/**
  * The server answered without `api`: an older server's whitelist dropped the
  * API sign-in fields silently, so nothing of them was applied.
  */
-function apiAuthNotApplied(projectId: string, name: string, created: boolean): ApiError {
+function apiAuthNotApplied(name: string, created: boolean): ApiError {
   return ApiError.fromEnvelope({
     error: {
       code: 'UNSUPPORTED',
       message: `The server did not apply the API sign-in${created ? `; environment '${name}' was created without it` : ''}.`,
-      nextAction: `Upgrade the server, then run: testsprite project env update ${projectId} ${name} <the same --auth / --credential-file / --header / --auto-auth-file flags>`,
+      nextAction: `Upgrade the server, then run: testsprite project env update ${name} <the same --auth / --credential-file / --header / --auto-auth-file flags>`,
       requestId: 'local',
       details: {},
     },
@@ -619,27 +604,14 @@ function apiAuthNotApplied(projectId: string, name: string, created: boolean): A
 function warnIfSignInFailed(
   environment: CliProjectEnvironment | undefined,
   body: Record<string, unknown>,
-  projectId: string,
   stderr: (line: string) => void,
 ): void {
   const wanted = isRecord(body.autoAuth) && body.autoAuth.enabled === true;
   if (!wanted || !environment?.api?.authError) return;
   stderr(
     `The sign-in was saved switched off: its trial login failed (${terminalSafeLine(environment.api.authError)}). ` +
-      `Fix the config and run: testsprite project env update ${projectId} ${terminalSafeLine(environment.name)} --auto-auth-file <path>`,
+      `Fix the config and run: testsprite project env update ${terminalSafeLine(environment.name)} --auto-auth-file <path>`,
   );
-}
-
-function mintIdempotencyKey(
-  verb: string,
-  opts: CommonOptions & { idempotencyKey?: string },
-  stderr: (line: string) => void,
-): string {
-  const key = opts.idempotencyKey ?? `cli-proj-env-${verb}-${randomUUID()}`;
-  if (opts.idempotencyKey === undefined && (opts.output === 'json' || opts.verbose || opts.debug)) {
-    stderr(`idempotency-key: ${key}`);
-  }
-  return key;
 }
 
 function describeAuth(env: CliProjectEnvironment): string {
@@ -652,11 +624,15 @@ function describeAuth(env: CliProjectEnvironment): string {
       .filter(Boolean)
       .join(' ');
   }
-  // `otp` already says the mode; repeating it as a suffix read as two settings.
-  const parts = [terminalSafeLine(env.authMode)];
-  if (env.hasCredentials) parts.push('(credentials set)');
-  if (env.enableOtp && env.authMode !== 'otp') parts.push('+otp');
-  return parts.join(' ');
+  // The mode, and the account it signs in with when it has one.
+  const { mode, username } = env.signIn;
+  const account =
+    username !== null
+      ? `(${terminalSafeLine(username)})`
+      : mode === 'account'
+        ? '(none stored)'
+        : '';
+  return account ? `${terminalSafeLine(mode)} ${account}` : terminalSafeLine(mode);
 }
 
 const LIST_SESSION: Record<string, string> = {
@@ -667,24 +643,28 @@ const LIST_SESSION: Record<string, string> = {
 
 /** The list's AUTH cell: the mode and, for a manual environment, whether its login is usable. */
 function listAuth(env: CliProjectEnvironment): string {
-  if (!env.manualLogin) return describeAuth(env);
-  const { session } = env.manualLogin;
-  return `${describeAuth(env)} (${LIST_SESSION[session] ?? session})`;
+  if (env.api) return describeAuth(env);
+  const { mode, session } = env.signIn;
+  if (!session) return terminalSafeLine(mode);
+  const said = Object.hasOwn(LIST_SESSION, session.state)
+    ? LIST_SESSION[session.state]
+    : terminalSafeLine(session.state);
+  return `${terminalSafeLine(mode)} (${said})`;
 }
 
 /** A manual environment's login, for `get`. */
-function describeManualLogin(login: CliManualLogin): string {
-  switch (login.session) {
+function describeSession(session: CliSignInSession): string {
+  switch (session.state) {
     case 'valid':
-      return login.expiresAt
-        ? `signed in until ${terminalSafeLine(login.expiresAt)}`
+      return session.expiresAt
+        ? `signed in until ${terminalSafeLine(session.expiresAt)}`
         : 'signed in (never expires)';
     case 'never':
       return 'not logged in yet';
     case 'expired':
-      return login.expiresAt ? `expired at ${terminalSafeLine(login.expiresAt)}` : 'expired';
+      return session.expiresAt ? `expired at ${terminalSafeLine(session.expiresAt)}` : 'expired';
     default:
-      return terminalSafeLine(login.session);
+      return terminalSafeLine(session.state);
   }
 }
 
@@ -716,12 +696,12 @@ const ENV_LIST_COLUMNS: ReadonlyArray<TextTableColumn<CliProjectEnvironment>> = 
     width: rows => Math.max(4, ...rows.map(env => listAuth(env).length)),
     render: listAuth,
   },
-  { header: 'ACCOUNT', width: 0, render: env => env.username ?? '—' },
+  { header: 'ACCOUNT', width: 0, render: env => env.signIn.username ?? '—' },
 ];
 
 function renderEnvListText(r: CliProjectEnvListResponse): string {
   if (r.environments.length === 0) {
-    return 'No environments. Create one with: testsprite project env create <project-id> --name <name> --url <url>';
+    return 'No environments. Create one with: testsprite project env create --name <name> --url <url>';
   }
   return renderTextTable(r.environments, ENV_LIST_COLUMNS);
 }
@@ -766,33 +746,23 @@ function renderApiLines(api: CliApiEnvironment): string[] {
 }
 
 function renderEnvText(env: CliProjectEnvironment): string {
-  const login = env.manualLogin
-    ? describeManualLogin(env.manualLogin)
-    : env.enableOtp || !['public', 'none', 'account'].includes(env.authMode)
-      ? 'managed in Portal'
-      : env.authMode === 'public' || env.authMode === 'none' || !env.hasCredentials
-        ? 'none'
-        : `username+password${env.username ? ` (${terminalSafeLine(env.username)})` : ''}`;
-  const ttl = env.manualLogin?.sessionReuseTtlSeconds;
+  const session = env.signIn.session;
   const lines = [
     `name:        ${terminalSafeLine(env.name)}`,
     `id:          ${terminalSafeLine(env.id)}`,
     `default:     ${env.isDefault ? 'yes' : 'no'}`,
     `url:         ${terminalSafeLine(env.url)}`,
-    `auth:        ${describeAuth(env)}`,
     ...(env.api
-      ? [...renderApiLines(env.api), `updatedAt:   ${terminalSafeLine(env.updatedAt)}`]
-      : [
-          `account:     ${terminalSafeLine(env.username ?? '(none stored)')}`,
-          `updatedAt:   ${terminalSafeLine(env.updatedAt)}`,
-          `login:       ${login}`,
-          ...(ttl === undefined
-            ? []
-            : [
-                `session-ttl: ${ttl === -1 ? 'never expires' : `${terminalSafeLine(String(ttl))}s`}`,
-              ]),
-        ]),
-    ...(env.portalUrl ? [`portal:      ${terminalSafeLine(env.portalUrl)}`] : []),
+      ? [`auth:        ${describeAuth(env)}`, ...renderApiLines(env.api)]
+      : [`signIn:      ${describeAuth(env)}`]),
+    ...(session
+      ? [
+          `session:     ${describeSession(session)}`,
+          `session-ttl: ${session.ttlSeconds === -1 ? 'never expires' : `${terminalSafeLine(String(session.ttlSeconds))}s`}`,
+        ]
+      : []),
+    `updatedAt:   ${terminalSafeLine(env.updatedAt)}`,
+    ...(env.portalUrl ? [`portalUrl:   ${terminalSafeLine(env.portalUrl)}`] : []),
   ];
   const variables = Object.entries(env.variables ?? {}).filter(([key]) => key !== 'password');
   lines.push(`variables:   ${variables.length}`);
@@ -802,22 +772,6 @@ function renderEnvText(env: CliProjectEnvironment): string {
   return lines.join('\n');
 }
 
-function sampleEnv(overrides: Partial<CliProjectEnvironment>): CliProjectEnvironment {
-  return {
-    id: '00000000-0000-4000-8000-000000000000',
-    name: 'sample',
-    url: 'https://staging.example.com',
-    isDefault: false,
-    authMode: 'account',
-    hasCredentials: false,
-    username: null,
-    enableOtp: false,
-    updatedAt: '2026-09-09T00:00:00.000Z',
-    variables: {},
-    ...overrides,
-  };
-}
-
 /**
  * Defence-in-depth DENY-list applied to an environment ONLY at the point it
  * reaches `Output.print`. `Output.print`'s JSON branch stringifies its input
@@ -825,7 +779,7 @@ function sampleEnv(overrides: Partial<CliProjectEnvironment>): CliProjectEnviron
  * comment on `Output.print` and `redact.ts` — and this codebase treats an
  * unrecognized field on a success payload as something to PASS THROUGH, not
  * drop (`project get`'s `defaultEnvironment`/`environmentCount`, and
- * `CliProjectEnvironment.authMode` itself
+ * `CliProjectEnvironment.signIn.mode` itself
  * is an open string specifically so a mode added server-side shows up
  * without a CLI release). An allow-list here would silently swallow any new
  * field the server starts returning until the CLI ships again — so this
@@ -883,21 +837,10 @@ export async function runEnvList(
   deps: ProjectDeps = {},
 ): Promise<CliProjectEnvListResponse> {
   const out = makeOutput(opts.output, deps);
-  if (opts.dryRun) {
-    emitDryRunBanner(stderrOf(deps));
-    const sample: CliProjectEnvListResponse = {
-      environments: [
-        sampleEnv({ name: 'production', isDefault: true, hasCredentials: true }),
-        sampleEnv({ name: 'local-dev', url: 'http://127.0.0.1:5173', hasCredentials: true }),
-      ],
-    };
-    out.print(envListForPrint(sample), data =>
-      renderEnvListText(data as CliProjectEnvListResponse),
-    );
-    return sample;
-  }
   const client = makeClient(opts, deps);
-  const res = await client.get<CliProjectEnvListResponse>(envPath(opts.projectId));
+  const res = environmentsWithSignIn(
+    await client.get<CliProjectEnvListResponse>(envPath(opts.projectId)),
+  );
   out.print(envListForPrint(res), data => renderEnvListText(data as CliProjectEnvListResponse));
   return res;
 }
@@ -908,18 +851,12 @@ export async function runEnvGet(
 ): Promise<CliProjectEnvUpdateResponse> {
   const out = makeOutput(opts.output, deps);
   const name = requireEnvName(opts.name, '<name>');
-  if (opts.dryRun) {
-    emitDryRunBanner(stderrOf(deps));
-    const sample = { environment: sampleEnv({ name }) };
-    out.print(envForPrint(sample), data =>
-      renderEnvText((data as CliProjectEnvUpdateResponse).environment),
-    );
-    return sample;
-  }
   const client = makeClient(opts, deps);
   let res: CliProjectEnvUpdateResponse;
   try {
-    res = await client.get<CliProjectEnvUpdateResponse>(envPath(opts.projectId, name));
+    res = environmentsWithSignIn(
+      await client.get<CliProjectEnvUpdateResponse>(envPath(opts.projectId, name)),
+    );
   } catch (err) {
     if (err instanceof ApiError && err.httpStatus === 404 && !err.details.resource)
       throw unsupportedServer('project env get');
@@ -938,17 +875,13 @@ export async function runEnvGet(
 interface EnvCreateOptions extends CommonOptions, ApiAuthFlags {
   projectId: string;
   name?: string;
+  /** A loopback URL names an app on this machine: the write sends the marker and checks the port. */
   url?: string;
-  /** `--local <port>`: an app on this machine; builds the loopback URL and sends the marker. */
-  local?: string;
-  localHost?: string;
-  skipPreflight?: boolean;
   username?: string;
   password?: string;
   passwordFile?: string;
   vars?: string[];
   setDefault?: boolean;
-  idempotencyKey?: string;
   signIn?: string;
   otpChannel?: string[];
   sessionTtl?: string;
@@ -960,10 +893,10 @@ export async function runEnvCreate(
 ): Promise<CliProjectEnvCreateResponse> {
   const out = makeOutput(opts.output, deps);
   const stderr = stderrOf(deps);
-  assertIdempotencyKey(opts.idempotencyKey);
 
   const name = requireEnvName(opts.name, '--name');
   const localTarget = parseStoredLocalTarget(opts);
+  if (localTarget) recordTelemetryExtras({ local: true });
   if (localTarget === undefined && (opts.url === undefined || opts.url.trim().length === 0)) {
     throw localValidationError(
       '--url is required: it names the address runs against this environment open. ' +
@@ -978,9 +911,7 @@ export async function runEnvCreate(
       hintContext: 'local-project-create',
     });
   }
-  const url =
-    opts.url ??
-    (localTarget ? buildLocalTargetUrl(localTarget.host, localTarget.port) : undefined)!;
+  const url = opts.url!;
   const signIn = opts.signIn === undefined ? undefined : parseSignInMode(opts.signIn, '--sign-in');
   validateSignInFlags(signIn, opts, true);
   if (localTarget && (signIn === 'otp' || signIn === 'manual')) {
@@ -1010,41 +941,13 @@ export async function runEnvCreate(
   }
   assertApiAuthFlagsValid(opts, true);
 
-  if (opts.dryRun) {
-    emitDryRunBanner(stderr);
-    mintIdempotencyKey('create', opts, stderr);
-    const hasCredentials =
-      opts.username !== undefined &&
-      (opts.password !== undefined || opts.passwordFile !== undefined) &&
-      (signIn === undefined || signIn === 'account');
-    const previewMode = signIn ?? (hasCredentials ? 'account' : 'public');
-    const sample: CliProjectEnvCreateResponse = {
-      environment: sampleEnv({
-        name,
-        url,
-        isDefault: opts.setDefault === true,
-        authMode: previewMode,
-        hasCredentials,
-        username: hasCredentials ? (opts.username ?? null) : null,
-        enableOtp: previewMode === 'otp',
-        variables: variables ?? {},
-        api: sampleApi(opts, url),
-      }),
-      created: true,
-    };
-    out.print(envForPrint(sample), data =>
-      renderEnvText((data as CliProjectEnvCreateResponse).environment),
-    );
-    return sample;
-  }
-
   const client = makeClient(opts, deps);
+  let deadPortWarning: string | undefined;
   if (localTarget) {
     await assertLocalEnvironmentAllowed(client, opts);
-    await assertStoredLocalTargetListening(localTarget, opts, deps.localPortProbeDeps);
+    deadPortWarning = await storedLocalTargetWarning(localTarget, deps.localPortProbeDeps);
   }
 
-  // Secrets are read only on the real path — never for a dry run.
   const password = resolvePassword(opts);
   const body: Record<string, unknown> = { name, url };
   // The marker rides with the URL: it is what authorizes storing a loopback
@@ -1059,21 +962,19 @@ export async function runEnvCreate(
   if (opts.sessionTtl !== undefined) body.sessionReuseTtlSeconds = parseSessionTtl(opts.sessionTtl);
   Object.assign(body, resolveApiAuthBody(opts));
 
-  const idempotencyKey = mintIdempotencyKey('create', opts, stderr);
   if (variables !== undefined)
     await assertEnvironmentWriteSupport(client, opts.projectId, name, '--var');
-  const res = await client.post<CliProjectEnvCreateResponse>(envPath(opts.projectId), {
-    body,
-    headers: { 'idempotency-key': idempotencyKey },
-  });
+  const res = environmentsWithSignIn(
+    await client.post<CliProjectEnvCreateResponse>(envPath(opts.projectId), { body }),
+  );
   confirmRequestedEffects(res.environment, { variables }, false, {
     projectId: opts.projectId,
     name: res.environment?.name ?? name,
   });
   if (apiAuthFlagNames(opts).length > 0 && res.environment?.api === undefined) {
-    throw apiAuthNotApplied(opts.projectId, res.environment?.name ?? name, true);
+    throw apiAuthNotApplied(res.environment?.name ?? name, true);
   }
-  if (opts.output === 'text') warnIfSignInFailed(res.environment, body, opts.projectId, stderr);
+  if (opts.output === 'text') warnIfSignInFailed(res.environment, body, stderr);
   out.print(envForPrint(res), data =>
     renderEnvText((data as CliProjectEnvCreateResponse).environment),
   );
@@ -1086,6 +987,8 @@ export async function runEnvCreate(
   // Said once, when the address is stored: the agent can only open an app on
   // this machine through a tunnel the user starts, and `plan` has no flag for it.
   if (opts.output === 'text' && localTarget) stderr(LOCAL_ENVIRONMENT_HINT);
+  // In every output mode: an agent reading JSON needs it as much as a person.
+  if (deadPortWarning) stderr(deadPortWarning);
   return res;
 }
 
@@ -1120,7 +1023,7 @@ async function assertLocalEnvironmentAllowed(
         "A backend project's environment must point at a publicly deployed API; local environments are for frontend projects only.",
       requestId: 'local',
       details: {
-        field: opts.local !== undefined ? 'local' : 'url',
+        field: 'url',
         reason: 'backend-local-environment',
       },
     },
@@ -1134,18 +1037,14 @@ async function assertLocalEnvironmentAllowed(
 interface EnvUpdateOptions extends CommonOptions, ApiAuthFlags {
   projectId: string;
   name: string;
+  /** A loopback URL repoints at an app on this machine (see `runEnvCreate`). */
   url?: string;
-  /** `--local <port>`: repoint at an app on this machine (see `runEnvCreate`). */
-  local?: string;
-  localHost?: string;
-  skipPreflight?: boolean;
   username?: string;
   password?: string;
   passwordFile?: string;
   clearCredentials?: boolean;
   vars?: string[];
   rename?: string;
-  idempotencyKey?: string;
 }
 
 export async function runEnvUpdate(
@@ -1154,15 +1053,15 @@ export async function runEnvUpdate(
 ): Promise<CliProjectEnvUpdateResponse> {
   const out = makeOutput(opts.output, deps);
   const stderr = stderrOf(deps);
-  assertIdempotencyKey(opts.idempotencyKey);
 
   const name = requireEnvName(opts.name, '<name>');
   const localTarget = parseStoredLocalTarget(opts);
+  if (localTarget) recordTelemetryExtras({ local: true });
   if (opts.url !== undefined) {
     if (opts.url.trim().length === 0) {
       throw localValidationError(
         '--url must not be empty. An environment always has an address; delete the environment ' +
-          'if it is no longer used (testsprite project env delete <project-id> <name> --confirm).',
+          'if it is no longer used (testsprite project env delete <name> --confirm).',
       );
     }
     if (!localTarget)
@@ -1172,8 +1071,7 @@ export async function runEnvUpdate(
         hintContext: 'local-project-create',
       });
   }
-  const url =
-    opts.url ?? (localTarget ? buildLocalTargetUrl(localTarget.host, localTarget.port) : undefined);
+  const url = opts.url;
   if (opts.username !== undefined && opts.username.trim().length === 0) {
     throw localValidationError('--username must not be empty or whitespace-only');
   }
@@ -1207,33 +1105,14 @@ export async function runEnvUpdate(
         '--auth, --credential / --credential-file, --header / --header-file, or --auto-auth-file.',
     );
   }
-  // See the matching comment in `runEnvCreate`: validate credential flag
-  // usage before the dry-run plan is built, not just on the real path.
   assertPasswordFlagsValid(opts);
   assertApiAuthFlagsValid(opts, false);
 
-  if (opts.dryRun) {
-    emitDryRunBanner(stderr);
-    mintIdempotencyKey('update', opts, stderr);
-    const sample: CliProjectEnvUpdateResponse = {
-      environment: sampleEnv({
-        name: rename ?? name,
-        url: url ?? 'https://staging.example.com',
-        hasCredentials: passwordSupplied,
-        variables: variables ?? {},
-        api: sampleApi(opts, url ?? 'https://staging.example.com'),
-      }),
-    };
-    out.print(envForPrint(sample), data =>
-      renderEnvText((data as CliProjectEnvUpdateResponse).environment),
-    );
-    return sample;
-  }
-
   const client = makeClient(opts, deps);
+  let deadPortWarning: string | undefined;
   if (localTarget) {
     await assertLocalEnvironmentAllowed(client, opts);
-    await assertStoredLocalTargetListening(localTarget, opts, deps.localPortProbeDeps);
+    deadPortWarning = await storedLocalTargetWarning(localTarget, deps.localPortProbeDeps);
   }
 
   const password = resolvePassword(opts);
@@ -1247,7 +1126,6 @@ export async function runEnvUpdate(
   if (variables !== undefined) body.variables = variables;
   Object.assign(body, resolveApiAuthBody(opts));
 
-  const idempotencyKey = mintIdempotencyKey('update', opts, stderr);
   if (variables !== undefined || opts.clearCredentials) {
     await assertEnvironmentWriteSupport(
       client,
@@ -1258,10 +1136,9 @@ export async function runEnvUpdate(
         .join(' / '),
     );
   }
-  const res = await client.patch<CliProjectEnvUpdateResponse>(envPath(opts.projectId, name), {
-    body,
-    headers: { 'idempotency-key': idempotencyKey },
-  });
+  const res = environmentsWithSignIn(
+    await client.patch<CliProjectEnvUpdateResponse>(envPath(opts.projectId, name), { body }),
+  );
   confirmRequestedEffects(
     res.environment,
     { clearCredentials: opts.clearCredentials, variables },
@@ -1274,29 +1151,29 @@ export async function runEnvUpdate(
       appliedFields: [
         rename !== undefined && res.environment?.name === rename ? '--rename' : '',
         url !== undefined && res.environment?.url === url ? '--url' : '',
-        opts.username !== undefined && res.environment?.username === opts.username
+        opts.username !== undefined && res.environment?.signIn.username === opts.username
           ? '--username'
           : '',
-        opts.clearCredentials &&
-        res.environment?.hasCredentials === false &&
-        !res.environment.username
+        opts.clearCredentials && res.environment?.signIn.username === null
           ? '--clear-credentials'
           : '',
       ].filter(Boolean),
     },
   );
   if (apiAuthFlagNames(opts).length > 0 && res.environment?.api === undefined) {
-    throw apiAuthNotApplied(opts.projectId, res.environment?.name ?? name, false);
+    throw apiAuthNotApplied(res.environment?.name ?? name, false);
   }
   out.print(envForPrint(res), data =>
     renderEnvText((data as CliProjectEnvUpdateResponse).environment),
   );
-  if (opts.output === 'text') warnIfSignInFailed(res.environment, body, opts.projectId, stderr);
-  if (opts.output === 'text' && url !== undefined && res.environment.authMode === 'manual')
+  if (opts.output === 'text') warnIfSignInFailed(res.environment, body, stderr);
+  if (opts.output === 'text' && url !== undefined && res.environment.signIn.mode === 'manual')
     stderr(
       `This environment signs in with an SSO session captured on its previous address; if the site changed, log in again ${inPortal(res.environment, 'Log in')}.`,
     );
   if (opts.output === 'text' && localTarget) stderr(LOCAL_ENVIRONMENT_HINT);
+  // In every output mode: an agent reading JSON needs it as much as a person.
+  if (deadPortWarning) stderr(deadPortWarning);
   return res;
 }
 
@@ -1308,7 +1185,6 @@ interface EnvDeleteOptions extends CommonOptions {
   projectId: string;
   name: string;
   confirm: boolean;
-  idempotencyKey?: string;
 }
 
 export async function runEnvDelete(
@@ -1316,34 +1192,43 @@ export async function runEnvDelete(
   deps: ProjectDeps = {},
 ): Promise<CliProjectEnvDeleteResponse> {
   const out = makeOutput(opts.output, deps);
-  const stderr = stderrOf(deps);
-  assertIdempotencyKey(opts.idempotencyKey);
   const name = requireEnvName(opts.name, '<name>');
   if (!opts.confirm) {
     throw localValidationError(
       '--confirm is required: deleting an environment removes its stored credentials and ' +
-        'login settings. Runs that referenced it by name will fail until you recreate it.',
+        'login settings. Runs that referenced it by name will fail until you recreate it. ' +
+        'To see what points at it first: --dry-run.',
     );
   }
 
-  if (opts.dryRun) {
-    emitDryRunBanner(stderr);
-    mintIdempotencyKey('delete', opts, stderr);
-    const sample: CliProjectEnvDeleteResponse = { deleted: true, name };
-    out.print(sample, () => `deleted: ${name}`);
-    return sample;
-  }
-
-  const idempotencyKey = mintIdempotencyKey('delete', opts, stderr);
   const client = makeClient(opts, deps);
-  const res = await client.delete<CliProjectEnvDeleteResponse>(envPath(opts.projectId, name), {
-    headers: { 'idempotency-key': idempotencyKey },
-  });
+  const res = await client.delete<CliProjectEnvDeleteResponse>(envPath(opts.projectId, name));
   out.print(
     res,
     data => `deleted: ${terminalSafeLine((data as CliProjectEnvDeleteResponse).name)}`,
   );
   return res;
+}
+
+/**
+ * `project env delete --dry-run`: the schedules and test lists that point at
+ * the environment, read from the server. Nothing is deleted, so it asks for no
+ * `--confirm`.
+ */
+export async function runEnvDeletePreview(
+  opts: CommonOptions & { projectId: string; name: string },
+  deps: ProjectDeps = {},
+): Promise<EnvironmentDeleteImpact> {
+  const name = requireEnvName(opts.name, '<name>');
+  const impact = await previewRequest('project env delete', () =>
+    makeClient(opts, deps).get<EnvironmentDeleteImpact>(
+      `${envPath(opts.projectId, name)}/delete-impact`,
+    ),
+  );
+  makeOutput(opts.output, deps).print({ dryRun: true, ...impact }, () =>
+    renderEnvironmentDeleteImpact(impact),
+  );
+  return impact;
 }
 
 // ---------------------------------------------------------------------------
@@ -1353,7 +1238,6 @@ export async function runEnvDelete(
 interface EnvSetDefaultOptions extends CommonOptions {
   projectId: string;
   name: string;
-  idempotencyKey?: string;
 }
 
 export async function runEnvSetDefault(
@@ -1361,27 +1245,13 @@ export async function runEnvSetDefault(
   deps: ProjectDeps = {},
 ): Promise<CliProjectEnvUpdateResponse> {
   const out = makeOutput(opts.output, deps);
-  const stderr = stderrOf(deps);
-  assertIdempotencyKey(opts.idempotencyKey);
   const name = requireEnvName(opts.name, '<name>');
 
-  if (opts.dryRun) {
-    emitDryRunBanner(stderr);
-    mintIdempotencyKey('set-default', opts, stderr);
-    const sample: CliProjectEnvUpdateResponse = {
-      environment: sampleEnv({ name, isDefault: true }),
-    };
-    out.print(envForPrint(sample), data =>
-      renderEnvText((data as CliProjectEnvUpdateResponse).environment),
-    );
-    return sample;
-  }
-
-  const idempotencyKey = mintIdempotencyKey('set-default', opts, stderr);
   const client = makeClient(opts, deps);
-  const res = await client.post<CliProjectEnvUpdateResponse>(
-    `${envPath(opts.projectId, name)}/default`,
-    { body: {}, headers: { 'idempotency-key': idempotencyKey } },
+  const res = environmentsWithSignIn(
+    await client.post<CliProjectEnvUpdateResponse>(`${envPath(opts.projectId, name)}/default`, {
+      body: {},
+    }),
   );
   out.print(envForPrint(res), data =>
     renderEnvText((data as CliProjectEnvUpdateResponse).environment),
@@ -1393,18 +1263,19 @@ export async function runEnvSetDefault(
 // Command wiring
 // ---------------------------------------------------------------------------
 
-interface EnvCreateFlagOpts {
+/** `--project <id>` on every `project env` command. */
+interface EnvProjectFlagOpts {
+  project?: string;
+}
+
+interface EnvCreateFlagOpts extends EnvProjectFlagOpts {
   name?: string;
   url?: string;
-  local?: string;
-  localHost?: string;
-  skipPreflight?: boolean;
   username?: string;
   password?: string;
   passwordFile?: string;
   var?: string[];
   setDefault?: boolean;
-  idempotencyKey?: string;
   signIn?: string;
   otpChannel?: string[];
   sessionTtl?: string;
@@ -1416,30 +1287,20 @@ interface EnvCreateFlagOpts {
   autoAuthFile?: string;
 }
 
-interface EnvUpdateFlagOpts extends ApiAuthFlags {
+interface EnvUpdateFlagOpts extends ApiAuthFlags, EnvProjectFlagOpts {
   url?: string;
-  local?: string;
-  localHost?: string;
-  skipPreflight?: boolean;
   username?: string;
   password?: string;
   passwordFile?: string;
   clearCredentials?: boolean;
   var?: string[];
   rename?: string;
-  idempotencyKey?: string;
 }
 
-interface EnvDeleteFlagOpts {
+interface EnvDeleteFlagOpts extends EnvProjectFlagOpts {
   confirm?: boolean;
-  idempotencyKey?: string;
+  dryRun?: boolean;
 }
-
-interface EnvIdempotencyFlagOpts {
-  idempotencyKey?: string;
-}
-
-const IDEMPOTENCY_HELP = 'opaque idempotency token. Defaults to a UUIDv4 minted per invocation.';
 
 const API_AUTH_HELP =
   '\nAPI sign-in (backend projects): what runs sign in to the API with, kept on the environment as the\n' +
@@ -1515,46 +1376,45 @@ export function createProjectEnvCommand(deps: ProjectDeps = {}): Command {
     );
 
   env
-    .command('list <project-id>')
+    .command('list')
     .summary("List a project's environments")
     .description("List a project's environments (name, default, URL, auth)." + LIST_EXIT_CODE_NOTE)
+    .allowExcessArguments(false)
+    .option('--project <id>', PROJECT_OPTION_HELP)
     .addHelpText('after', GLOBAL_OPTS_HINT)
-    .action(async (projectId: string, _cmdOpts: unknown, command: Command) => {
-      await runEnvList({ ...resolveCommonOptions(command, deps.env), projectId }, deps);
+    .action(async (cmdOpts: EnvProjectFlagOpts, command: Command) => {
+      const common = resolveCommonOptions(command, deps.env);
+      const projectId = await projectOf(cmdOpts.project, common, deps);
+      await runEnvList({ ...common, projectId }, deps);
     });
 
   env
-    .command('get <project-id> <name>')
+    .command('get <name>')
     .summary('Get one environment by name')
     .description('Get one environment by name, including its login settings.' + GET_EXIT_CODE_NOTE)
+    .allowExcessArguments(false)
+    .option('--project <id>', PROJECT_OPTION_HELP)
     .addHelpText('after', GLOBAL_OPTS_HINT)
-    .action(async (projectId: string, name: string, _cmdOpts: unknown, command: Command) => {
-      await runEnvGet({ ...resolveCommonOptions(command, deps.env), projectId, name }, deps);
+    .action(async (name: string, cmdOpts: EnvProjectFlagOpts, command: Command) => {
+      const common = resolveCommonOptions(command, deps.env);
+      const projectId = await projectOf(cmdOpts.project, common, deps);
+      await runEnvGet({ ...common, projectId, name }, deps);
     });
 
   env
-    .command('create <project-id>')
+    .command('create')
     .summary('Create an environment')
     .description(
-      'Create an environment (--name and --url are required; --local <port> is shorthand for --url http://localhost:<port>).' +
+      'Create an environment (--name and --url are required; a loopback http URL with a port names an app on this machine).' +
         CREATE_EXIT_CODE_NOTE,
     )
+    .allowExcessArguments(false)
+    .option('--project <id>', PROJECT_OPTION_HELP)
     .option('--name <name>', 'environment name, unique within the project (required)')
     .option(
       '--url <url>',
       'address runs open (public http/https, or a loopback http origin with an explicit port)',
     )
-    .option(
-      '--local <port>',
-      'shorthand for --url http://localhost:<port> (1-65535; excludes --url; frontend only)',
-    )
-    .addOption(
-      new Option(
-        '--local-host <host>',
-        'deprecated loopback host override; requires --local',
-      ).hideHelp(),
-    )
-    .option('--skip-preflight', 'skip the local TCP listener check before creating')
     .option('--username <user>', 'test-account username the browser logs in with')
     .option('--password <pw>', 'test-account password (prefer --password-file, exclusive)')
     .option('--password-file <path>', 'read the password from a file instead of the command line')
@@ -1600,19 +1460,17 @@ export function createProjectEnvCommand(deps: ProjectDeps = {}): Command {
       'backend projects: JSON sign-in that refreshes the credential; replaces a static one (see below)',
     )
     .option('--set-default', "make this the project's default environment", false)
-    .option('--idempotency-key <token>', IDEMPOTENCY_HELP)
     .addHelpText('after', API_AUTH_HELP)
     .addHelpText('after', GLOBAL_OPTS_HINT)
-    .action(async (projectId: string, cmdOpts: EnvCreateFlagOpts, command: Command) => {
+    .action(async (cmdOpts: EnvCreateFlagOpts, command: Command) => {
+      const common = resolveCommonOptions(command, deps.env);
+      const projectId = await projectOf(cmdOpts.project, common, deps);
       await runEnvCreate(
         {
-          ...resolveCommonOptions(command, deps.env),
+          ...common,
           projectId,
           name: cmdOpts.name,
           url: cmdOpts.url,
-          local: cmdOpts.local,
-          localHost: cmdOpts.localHost,
-          skipPreflight: cmdOpts.skipPreflight,
           username: cmdOpts.username,
           password: cmdOpts.password,
           passwordFile: cmdOpts.passwordFile,
@@ -1627,34 +1485,24 @@ export function createProjectEnvCommand(deps: ProjectDeps = {}): Command {
           headerFile: cmdOpts.headerFile,
           autoAuthFile: cmdOpts.autoAuthFile,
           setDefault: cmdOpts.setDefault === true,
-          idempotencyKey: cmdOpts.idempotencyKey,
         },
         deps,
       );
     });
 
   env
-    .command('update <project-id> <name>')
+    .command('update <name>')
     .summary('Change an environment')
     .description(
       "Change an environment's URL, credentials, custom variables, name or (backend projects) API sign-in; a frontend sign-in mode changes in the Portal." +
         UPDATE_EXIT_CODE_NOTE,
     )
+    .allowExcessArguments(false)
+    .option('--project <id>', PROJECT_OPTION_HELP)
     .option(
       '--url <url>',
       'new address runs open (public http/https, or a loopback http origin with an explicit port)',
     )
-    .option(
-      '--local <port>',
-      'shorthand for --url http://localhost:<port> (1-65535; excludes --url)',
-    )
-    .addOption(
-      new Option(
-        '--local-host <host>',
-        'deprecated loopback host override; requires --local',
-      ).hideHelp(),
-    )
-    .option('--skip-preflight', 'skip the local TCP listener check before the update')
     .option('--username <user>', 'new test-account username')
     .option('--password <pw>', 'new test-account password (prefer --password-file, exclusive)')
     .option('--password-file <path>', 'read the new password from a file')
@@ -1691,92 +1539,90 @@ export function createProjectEnvCommand(deps: ProjectDeps = {}): Command {
       '--auto-auth-file <path>',
       'backend projects: JSON sign-in that refreshes the credential; replaces a static one (see below)',
     )
-    .option('--idempotency-key <token>', IDEMPOTENCY_HELP)
     .addHelpText('after', API_AUTH_HELP)
     .addHelpText('after', GLOBAL_OPTS_HINT)
-    .action(
-      async (projectId: string, name: string, cmdOpts: EnvUpdateFlagOpts, command: Command) => {
-        await runEnvUpdate(
-          {
-            ...resolveCommonOptions(command, deps.env),
-            projectId,
-            name,
-            url: cmdOpts.url,
-            local: cmdOpts.local,
-            localHost: cmdOpts.localHost,
-            skipPreflight: cmdOpts.skipPreflight,
-            username: cmdOpts.username,
-            password: cmdOpts.password,
-            passwordFile: cmdOpts.passwordFile,
-            clearCredentials: cmdOpts.clearCredentials,
-            vars: cmdOpts.var,
-            rename: cmdOpts.rename,
-            auth: cmdOpts.auth,
-            credential: cmdOpts.credential,
-            credentialFile: cmdOpts.credentialFile,
-            header: cmdOpts.header,
-            headerFile: cmdOpts.headerFile,
-            autoAuthFile: cmdOpts.autoAuthFile,
-            idempotencyKey: cmdOpts.idempotencyKey,
-          },
-          deps,
-        );
-      },
-    );
+    .action(async (name: string, cmdOpts: EnvUpdateFlagOpts, command: Command) => {
+      const common = resolveCommonOptions(command, deps.env);
+      const projectId = await projectOf(cmdOpts.project, common, deps);
+      await runEnvUpdate(
+        {
+          ...common,
+          projectId,
+          name,
+          url: cmdOpts.url,
+          username: cmdOpts.username,
+          password: cmdOpts.password,
+          passwordFile: cmdOpts.passwordFile,
+          clearCredentials: cmdOpts.clearCredentials,
+          vars: cmdOpts.var,
+          rename: cmdOpts.rename,
+          auth: cmdOpts.auth,
+          credential: cmdOpts.credential,
+          credentialFile: cmdOpts.credentialFile,
+          header: cmdOpts.header,
+          headerFile: cmdOpts.headerFile,
+          autoAuthFile: cmdOpts.autoAuthFile,
+        },
+        deps,
+      );
+    });
 
   env
-    .command('delete <project-id> <name>')
+    .command('delete <name>')
     .summary('Delete an environment (requires --confirm)')
     .description(
       'Delete an environment and its stored credentials. Requires --confirm; the default\n' +
         'environment cannot be deleted (set another default first).' +
         DELETE_EXIT_CODE_NOTE,
     )
+    .allowExcessArguments(false)
+    .option('--project <id>', PROJECT_OPTION_HELP)
     .option('--confirm', 'required: explicit confirmation for the destructive operation', false)
-    .option('--idempotency-key <token>', IDEMPOTENCY_HELP)
+    .option(
+      '--dry-run',
+      'List the schedules pinned to the environment and the test lists that use it, and delete nothing',
+    )
     .addHelpText('after', GLOBAL_OPTS_HINT)
-    .action(
-      async (projectId: string, name: string, cmdOpts: EnvDeleteFlagOpts, command: Command) => {
-        await runEnvDelete(
-          {
-            ...resolveCommonOptions(command, deps.env),
-            projectId,
-            name,
-            confirm: cmdOpts.confirm === true,
-            idempotencyKey: cmdOpts.idempotencyKey,
-          },
-          deps,
-        );
-      },
-    );
+    .action(async (name: string, cmdOpts: EnvDeleteFlagOpts, command: Command) => {
+      const common = resolveCommonOptions(command, deps.env);
+      const projectId = await projectOf(cmdOpts.project, common, deps);
+      if (cmdOpts.dryRun) {
+        await runEnvDeletePreview({ ...common, projectId, name }, deps);
+        return;
+      }
+      await runEnvDelete(
+        {
+          ...common,
+          projectId,
+          name,
+          confirm: cmdOpts.confirm === true,
+        },
+        deps,
+      );
+    });
 
   env
-    .command('set-default <project-id> <name>')
+    .command('set-default <name>')
     .summary('Make an environment the project default')
     .description(
       'Make an environment the project default — what every run without --env uses.' +
         SET_DEFAULT_EXIT_CODE_NOTE,
     )
-    .option('--idempotency-key <token>', IDEMPOTENCY_HELP)
+    .allowExcessArguments(false)
+    .option('--project <id>', PROJECT_OPTION_HELP)
     .addHelpText('after', GLOBAL_OPTS_HINT)
-    .action(
-      async (
-        projectId: string,
-        name: string,
-        cmdOpts: EnvIdempotencyFlagOpts,
-        command: Command,
-      ) => {
-        await runEnvSetDefault(
-          {
-            ...resolveCommonOptions(command, deps.env),
-            projectId,
-            name,
-            idempotencyKey: cmdOpts.idempotencyKey,
-          },
-          deps,
-        );
-      },
-    );
+    .action(async (name: string, cmdOpts: EnvProjectFlagOpts, command: Command) => {
+      const common = resolveCommonOptions(command, deps.env);
+      const projectId = await projectOf(cmdOpts.project, common, deps);
+      await runEnvSetDefault(
+        {
+          ...common,
+          projectId,
+          name,
+        },
+        deps,
+      );
+    });
 
   return env;
 }

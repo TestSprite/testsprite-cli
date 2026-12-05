@@ -1,7 +1,7 @@
 /**
- * The API endpoint override is for TestSprite's own use: the flag, the
- * environment variable and the credentials-file key keep working, and no text
- * a user reads names them. This suite reads what ships: the built binary's
+ * The API endpoint override and the Portal origin override are for
+ * TestSprite's own use: the flag, the environment variables and the
+ * credentials-file key keep working, and no text a user reads names them. This suite reads what ships: the built binary's
  * help, completion scripts and error for a near-miss option, the strings in
  * the built code, and the documents and skills in the package and the repo.
  */
@@ -18,8 +18,9 @@ const REPO_ROOT = resolve(__dirname, '..');
 const DIST = join(REPO_ROOT, 'dist');
 const BIN_PATH = join(DIST, 'index.js');
 
-/** The three spellings of the override; `api_url` only as a whole word. */
-const OVERRIDE_NAME = /endpoint-url|TESTSPRITE_API_URL|(?<![A-Za-z0-9_])api_url(?![A-Za-z0-9_])/;
+/** The three spellings of the endpoint override and the Portal origin variable; `api_url` only as a whole word. */
+const OVERRIDE_NAME =
+  /endpoint-url|TESTSPRITE_API_URL|TESTSPRITE_PORTAL_URL|(?<![A-Za-z0-9_])api_url(?![A-Za-z0-9_])/;
 
 function cli(args: string[]): { stdout: string; stderr: string; status: number | null } {
   const result = spawnSync('node', [BIN_PATH, ...args], {
@@ -55,7 +56,7 @@ function filesUnder(dir: string): string[] {
   });
 }
 
-describe('the API endpoint override is not shown to users', () => {
+describe('the API endpoint and Portal origin overrides are not shown to users', () => {
   beforeAll(() => {
     assertFreshBuild(REPO_ROOT, BIN_PATH);
   });
@@ -94,15 +95,16 @@ describe('the API endpoint override is not shown to users', () => {
   });
 
   it('still accepts the flag', () => {
-    const { stdout } = cli([
+    // A network-free command: the flag is parsed, and no option error follows.
+    const { stdout, stderr } = cli([
       '--endpoint-url',
       'https://api.example.com',
-      '--dry-run',
       '--output',
       'json',
-      'project',
+      'skills',
       'list',
     ]);
+    expect(stderr).not.toContain('unknown option');
     expect(() => JSON.parse(stdout)).not.toThrow();
   });
 
@@ -128,7 +130,8 @@ describe('the API endpoint override is not shown to users', () => {
   it('no message in the built code names it, outside the paths only an override reaches', () => {
     // A line of built code names the override when it spells the flag, or the
     // variable or the file key other than as a property read (`env.X`).
-    const NAMED_IN_CODE = /--endpoint-url|(?<!\.)TESTSPRITE_API_URL|api_url/;
+    const NAMED_IN_CODE =
+      /--endpoint-url|(?<!\.)TESTSPRITE_API_URL|(?<!\.)TESTSPRITE_PORTAL_URL|api_url/;
     // Each of these is reached only once an override is already set, or is
     // the definition itself.
     const ALLOWED: Record<string, string[]> = {

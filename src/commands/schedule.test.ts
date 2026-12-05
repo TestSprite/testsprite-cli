@@ -2,7 +2,6 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { resetDryRunBannerForTesting } from '../lib/client-factory.js';
 import { ApiError } from '../lib/errors.js';
 import { type CliSchedule, createScheduleCommand, runGet, runList } from './schedule.js';
 
@@ -310,13 +309,12 @@ describe('runList', () => {
     });
   });
 
-  it('text output rejects unknown columns with VALIDATION_ERROR before dry-run banner emission', async () => {
-    resetDryRunBannerForTesting();
+  it('text output rejects unknown columns with VALIDATION_ERROR before any request', async () => {
     const stderr: string[] = [];
 
     await expect(
       runList(
-        { ...BASE, output: 'text', dryRun: true, columns: 'bogus' },
+        { ...BASE, output: 'text', columns: 'bogus' },
         { stdout: () => undefined, stderr: line => stderr.push(line) },
       ),
     ).rejects.toMatchObject({

@@ -95,7 +95,7 @@ export interface Conversation {
   id: string;
   projectId: string | null;
   title: string | null;
-  url: string;
+  portalUrl: string;
   state: ConversationState;
   stopReason?: string;
   model: string;
@@ -110,7 +110,7 @@ export interface ConversationSummary {
   title: string | null;
   state: ConversationState;
   lastMessageAt: string;
-  url: string;
+  portalUrl: string;
 }
 
 export interface ApplyResult {

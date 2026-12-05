@@ -11,10 +11,8 @@ import {
 import { globalShutdown, type ShutdownHandle } from '../lib/interrupt.js';
 import type { TunnelClientOptions } from '../vendor/tunnel-client/index.js';
 import { TunnelLostError, type TunnelClientHandle } from '../lib/tunnel-session.js';
-import { randomUUID } from 'node:crypto';
 import { Command } from 'commander';
 import {
-  emitDryRunBanner,
   makeHttpClient,
   parseRequestTimeoutFlag,
   type CommonOptions as FactoryCommonOptions,
@@ -25,6 +23,7 @@ import {
   InterruptError,
   RequestTimeoutError,
   localValidationError,
+  writeOutcomeUnknown,
 } from '../lib/errors.js';
 import {
   REQUEST_TIMEOUT_DEFAULT_MS,
@@ -34,13 +33,18 @@ import {
 } from '../lib/http.js';
 import { resolveProfileName } from '../lib/config.js';
 import { GLOBAL_OPTS_HINT, Output, resolveOutputMode, type OutputMode } from '../lib/output.js';
-import { emitCiArtifacts } from '../lib/gh-output.js';
 import {
-  buildRunOutput,
-  listResultReceipt,
-  previewRun,
-  renderRunResults,
-} from '../lib/run-output.js';
+  previewRequest,
+  renderRunPreview,
+  renderTestListDeleteImpact,
+  type RunPreview,
+  type RunPreviewProject,
+  type RunPreviewRefusal,
+  type TestListDeleteImpact,
+} from '../lib/preview.js';
+import { emitCiArtifacts } from '../lib/gh-output.js';
+import type { LocalPortProbeDeps } from '../lib/local-target.js';
+import { buildRunOutput, listResultReceipt, renderRunResults } from '../lib/run-output.js';
 import {
   billingConflictLink,
   describeConflict,
@@ -65,7 +69,6 @@ import {
   type JUnitReportFormat,
 } from '../lib/junit-report.js';
 import { renderTextTable, resolveTextColumns, type TextTableColumn } from '../lib/text-table.js';
-import { assertIdempotencyKey } from '../lib/validate.js';
 import type {
   CliDeleteTestListResponse,
   CliProjectEnvironment,
@@ -82,6 +85,7 @@ const NOT_A_MEMBER_NOTE = 'not a member of this list (not dispatched)';
 export interface TestListDeps {
   shutdown?: ShutdownHandle;
   createTunnelClient?: (options: TunnelClientOptions) => TunnelClientHandle;
+  localPortProbeDeps?: LocalPortProbeDeps;
   environmentTunnel?: EnvironmentTunnelContext;
   env?: NodeJS.ProcessEnv;
   credentialsPath?: string;
@@ -104,7 +108,6 @@ function resolveCommonOptions(command: Command, env?: NodeJS.ProcessEnv): Common
     endpointUrl: g.endpointUrl,
     debug: g.debug ?? false,
     verbose: g.verbose ?? false,
-    dryRun: g.dryRun ?? false,
     requestTimeoutMs: parseRequestTimeoutFlag(g.requestTimeout),
   };
 }
@@ -120,18 +123,6 @@ function makeClient(opts: CommonOptions, deps: TestListDeps): HttpClient {
 
 function makeOutput(mode: OutputMode, deps: TestListDeps): Output {
   return new Output(mode, { stdout: deps.stdout, stderr: deps.stderr });
-}
-
-function emitIdempotencyKey(
-  opts: CommonOptions,
-  deps: TestListDeps,
-  key: string,
-  supplied?: string,
-) {
-  if (supplied === undefined && (opts.output === 'json' || opts.verbose || opts.debug)) {
-    const stderr = terminalSafeWriter(deps.stderr);
-    stderr(`idempotency-key: ${key}`);
-  }
 }
 
 /**
@@ -153,30 +144,6 @@ function parseProjectEnvs(pairs: string[] | undefined): CliProjectEnvironment[] 
 
 const collectRepeatable = (value: string, acc: string[]): string[] => [...acc, value];
 
-function dryRunStderr(deps: TestListDeps): (line: string) => void {
-  return terminalSafeWriter(deps.stderr);
-}
-
-// Canned `--dry-run` samples (offline, no network) — the global `--dry-run`
-// contract promises a shape-accurate sample for every command. They are wire
-// shapes, printed under the output names like a real response.
-const DRY_RUN_LIST: CliTestList = {
-  id: 'tl_dryrun',
-  name: 'dry-run test list',
-  orgId: 'org_dryrun',
-  caseCount: 0,
-  projectEnvironments: [],
-  lastRunId: null,
-  createdAt: '2026-05-16T00:00:00.000Z',
-  updatedAt: '2026-05-16T00:00:00.000Z',
-};
-const DRY_RUN_DETAIL: CliTestListDetail = {
-  ...DRY_RUN_LIST,
-  cases: [],
-  stats: { total: 0, passed: 0, failed: 0, blocked: 0, running: 0 },
-  lastRunCreated: null,
-};
-
 // ── run functions (called directly by tests) ─────────────────────────────────
 
 export async function runTestlistList(
@@ -186,11 +153,6 @@ export async function runTestlistList(
   const out = makeOutput(opts.output, deps);
   if (opts.output === 'text' && opts.columns !== undefined) {
     resolveTextColumns(opts.columns, TESTLIST_COLUMNS); // validate up front (exit 5 on a bad key)
-  }
-  if (opts.dryRun) {
-    emitDryRunBanner(dryRunStderr(deps));
-    printTestLists(out, [DRY_RUN_LIST], opts);
-    return [DRY_RUN_LIST];
   }
   const client = makeClient(opts, deps);
   const resp = await client.get<CliTestListListResponse>('/testlist');
@@ -203,11 +165,6 @@ export async function runTestlistGet(
   deps: TestListDeps = {},
 ): Promise<CliTestListDetail> {
   const out = makeOutput(opts.output, deps);
-  if (opts.dryRun) {
-    emitDryRunBanner(dryRunStderr(deps));
-    printTestListDetail(out, DRY_RUN_DETAIL);
-    return DRY_RUN_DETAIL;
-  }
   const client = makeClient(opts, deps);
   const detail = await client.get<CliTestListDetail>(
     `/testlist/${encodeURIComponent(opts.listId)}`,
@@ -220,7 +177,6 @@ export async function runTestlistCreate(
   opts: CommonOptions & {
     name?: string;
     projectEnv?: string[];
-    idempotencyKey?: string;
   },
   deps: TestListDeps = {},
 ): Promise<CliTestListDetail> {
@@ -228,23 +184,11 @@ export async function runTestlistCreate(
   if (opts.name === undefined || opts.name.trim() === '') {
     throw localValidationError('name', 'is required');
   }
-  if (opts.idempotencyKey !== undefined) assertIdempotencyKey(opts.idempotencyKey);
   const projectEnvironments = parseProjectEnvs(opts.projectEnv);
-
-  const idempotencyKey = opts.idempotencyKey ?? `cli-testlist-create-${randomUUID()}`;
-  emitIdempotencyKey(opts, deps, idempotencyKey, opts.idempotencyKey);
-
-  if (opts.dryRun) {
-    emitDryRunBanner(dryRunStderr(deps));
-    const sample = { ...DRY_RUN_DETAIL, name: opts.name };
-    printTestListDetail(out, sample);
-    return sample;
-  }
 
   const client = makeClient(opts, deps);
   const detail = await client.post<CliTestListDetail>('/testlist', {
     body: { name: opts.name, ...(projectEnvironments ? { projectEnvironments } : {}) },
-    headers: { 'idempotency-key': idempotencyKey },
   });
   printTestListDetail(out, detail);
   return detail;
@@ -256,7 +200,6 @@ export async function runTestlistUpdate(
     name?: string;
     projectEnv?: string[];
     clearProjectEnv?: boolean;
-    idempotencyKey?: string;
   },
   deps: TestListDeps = {},
 ): Promise<CliTestListDetail> {
@@ -268,20 +211,9 @@ export async function runTestlistUpdate(
   if (opts.name === undefined && !hasProjectEnv && !opts.clearProjectEnv) {
     throw localValidationError('name', 'pass --name, --project-env, or --clear-project-env');
   }
-  if (opts.idempotencyKey !== undefined) assertIdempotencyKey(opts.idempotencyKey);
   // `[]` (clear) vs the parsed array vs `undefined` (leave untouched) — the
   // three cases the update contract distinguishes.
   const projectEnvironments = opts.clearProjectEnv ? [] : parseProjectEnvs(opts.projectEnv);
-
-  const idempotencyKey = opts.idempotencyKey ?? `cli-testlist-update-${randomUUID()}`;
-  emitIdempotencyKey(opts, deps, idempotencyKey, opts.idempotencyKey);
-
-  if (opts.dryRun) {
-    emitDryRunBanner(dryRunStderr(deps));
-    const sample = { ...DRY_RUN_DETAIL, ...(opts.name !== undefined ? { name: opts.name } : {}) };
-    printTestListDetail(out, sample);
-    return sample;
-  }
 
   const client = makeClient(opts, deps);
   const detail = await client.put<CliTestListDetail>(
@@ -291,7 +223,6 @@ export async function runTestlistUpdate(
         ...(opts.name !== undefined ? { name: opts.name } : {}),
         ...(projectEnvironments !== undefined ? { projectEnvironments } : {}),
       },
-      headers: { 'idempotency-key': idempotencyKey },
     },
   );
   printTestListDetail(out, detail);
@@ -299,40 +230,24 @@ export async function runTestlistUpdate(
 }
 
 export async function runTestlistDelete(
-  opts: CommonOptions & { listId: string; confirm?: boolean; idempotencyKey?: string },
+  opts: CommonOptions & { listId: string; confirm?: boolean },
   deps: TestListDeps = {},
 ): Promise<CliDeleteTestListResponse> {
   const out = makeOutput(opts.output, deps);
   // Destructive: deleting a list also deletes its schedules (and reaps their
   // EventBridge triggers). Require explicit --confirm — matches the CLI's
   // project/test delete convention and prevents accidental CI/shell deletion.
-  // --dry-run is exempt (it never touches the server).
-  if (!opts.confirm && !opts.dryRun) {
+  if (!opts.confirm) {
     throw localValidationError(
       'confirm',
-      'required for a destructive delete (deletes the list and its schedules); re-run with --confirm, or use --dry-run',
+      'required for a destructive delete (deletes the list and its schedules); re-run with --confirm, or use --dry-run to list those schedules first',
       undefined,
       'flag',
     );
   }
-  if (opts.idempotencyKey !== undefined) assertIdempotencyKey(opts.idempotencyKey);
-  const idempotencyKey = opts.idempotencyKey ?? `cli-testlist-delete-${randomUUID()}`;
-  emitIdempotencyKey(opts, deps, idempotencyKey, opts.idempotencyKey);
-
-  if (opts.dryRun) {
-    emitDryRunBanner(dryRunStderr(deps));
-    const sample: CliDeleteTestListResponse = { listId: opts.listId };
-    out.print(
-      sample,
-      data => `Deleted test list ${terminalSafeLine((data as CliDeleteTestListResponse).listId)}`,
-    );
-    return sample;
-  }
-
   const client = makeClient(opts, deps);
   const resp = await client.delete<CliDeleteTestListResponse>(
     `/testlist/${encodeURIComponent(opts.listId)}`,
-    { headers: { 'idempotency-key': idempotencyKey } },
   );
   out.print(
     resp,
@@ -341,25 +256,34 @@ export async function runTestlistDelete(
   return resp;
 }
 
+/**
+ * `testlist delete <list-id> --dry-run`: the schedules the delete would remove,
+ * read from the server. Nothing is deleted, so it asks for no `--confirm`.
+ */
+export async function runTestlistDeletePreview(
+  opts: CommonOptions & { listId: string },
+  deps: TestListDeps = {},
+): Promise<TestListDeleteImpact> {
+  const impact = await previewRequest('testlist delete', () =>
+    makeClient(opts, deps).get<TestListDeleteImpact>(
+      `/testlist/${encodeURIComponent(opts.listId)}/delete-impact`,
+    ),
+  );
+  makeOutput(opts.output, deps).print({ dryRun: true, ...impact }, () =>
+    renderTestListDeleteImpact(impact),
+  );
+  return impact;
+}
+
 async function mutateCases(
   verb: 'add' | 'remove',
-  opts: CommonOptions & { listId: string; testIds: string[]; idempotencyKey?: string },
+  opts: CommonOptions & { listId: string; testIds: string[] },
   deps: TestListDeps,
 ): Promise<CliTestListDetail> {
   const out = makeOutput(opts.output, deps);
   if (opts.testIds.length === 0) {
     throw localValidationError('test-id', 'at least one test id is required', undefined, 'field');
   }
-  if (opts.idempotencyKey !== undefined) assertIdempotencyKey(opts.idempotencyKey);
-  const idempotencyKey = opts.idempotencyKey ?? `cli-testlist-${verb}-${randomUUID()}`;
-  emitIdempotencyKey(opts, deps, idempotencyKey, opts.idempotencyKey);
-
-  if (opts.dryRun) {
-    emitDryRunBanner(dryRunStderr(deps));
-    printTestListDetail(out, DRY_RUN_DETAIL);
-    return DRY_RUN_DETAIL;
-  }
-
   const path =
     verb === 'add'
       ? `/testlist/${encodeURIComponent(opts.listId)}/cases`
@@ -368,19 +292,18 @@ async function mutateCases(
   const client = makeClient(opts, deps);
   const detail = await client.post<CliTestListDetail>(path, {
     body: { testIds: opts.testIds },
-    headers: { 'idempotency-key': idempotencyKey },
   });
   printTestListDetail(out, detail);
   return detail;
 }
 
 export const runTestlistAdd = (
-  opts: CommonOptions & { listId: string; testIds: string[]; idempotencyKey?: string },
+  opts: CommonOptions & { listId: string; testIds: string[] },
   deps: TestListDeps = {},
 ) => mutateCases('add', opts, deps);
 
 export const runTestlistRemove = (
-  opts: CommonOptions & { listId: string; testIds: string[]; idempotencyKey?: string },
+  opts: CommonOptions & { listId: string; testIds: string[] },
   deps: TestListDeps = {},
 ) => mutateCases('remove', opts, deps);
 
@@ -433,8 +356,9 @@ function parseTestlistConcurrencyFlag(raw: string | undefined): number {
 }
 
 export interface RunTestlistRunOptions extends CommonOptions {
+  /** Report what the list run would start, and start nothing. */
+  dryRun?: boolean;
   noWait?: boolean;
-  skipPreflight?: boolean;
   concurrencyIsDefault?: boolean;
   listId: string;
   /** --case (repeatable): run only this subset of the list's cases (== test ids). */
@@ -445,7 +369,6 @@ export interface RunTestlistRunOptions extends CommonOptions {
   timeoutSeconds: number;
   /** --max-concurrency: server dispatch limit per project execution. */
   maxConcurrency: number;
-  idempotencyKey?: string;
   report?: JUnitReportFormat;
   reportFile?: string;
   reportSuiteName?: string;
@@ -523,7 +446,6 @@ function assertNoNotFound(resp: CliTestListRunResponse): void {
  * JUnit XML report (`--report junit`).
  */
 function validateTestlistRunOptions(opts: RunTestlistRunOptions): void {
-  if (opts.idempotencyKey !== undefined) assertIdempotencyKey(opts.idempotencyKey);
   if (
     !Number.isInteger(opts.maxConcurrency) ||
     opts.maxConcurrency < 1 ||
@@ -562,8 +484,9 @@ function validateTestlistRunOptions(opts: RunTestlistRunOptions): void {
 }
 
 export async function runTestlistRun(opts: RunTestlistRunOptions, deps: TestListDeps = {}) {
-  validateTestlistRunOptions({ ...opts, wait: opts.wait || (!opts.dryRun && !opts.noWait) });
-  if (opts.dryRun || deps.environmentTunnel) return runTestlistRunCore(opts, deps);
+  validateTestlistRunOptions({ ...opts, wait: opts.wait || !opts.noWait });
+  if (opts.dryRun) return previewTestlistRun(opts, deps);
+  if (deps.environmentTunnel) return runTestlistRunCore(opts, deps);
   let client: HttpClient;
   try {
     client = makeClient(opts, deps);
@@ -606,12 +529,7 @@ export async function runTestlistRun(opts: RunTestlistRunOptions, deps: TestList
     else if (target) targets.set(test.testId, target);
   }
   if (!targets.size) return runTestlistRunCore(opts, deps);
-  const maxConcurrency = opts.concurrencyIsDefault ? 5 : opts.maxConcurrency;
-  if (maxConcurrency > 10)
-    throw localValidationError(
-      'max-concurrency',
-      'tunnel runs support at most 10 concurrent runs (default 5)',
-    );
+  const maxConcurrency = tunnelListConcurrency(opts);
   if (backend.length)
     stderr(
       `[advisory] ${backend.length} backend test(s) skipped — tunnel runs frontend tests only.`,
@@ -640,6 +558,110 @@ export async function runTestlistRun(opts: RunTestlistRunOptions, deps: TestList
   );
 }
 
+/** How many of a list's tests run at once through a tunnel: 5, or --max-concurrency up to 10. */
+function tunnelListConcurrency(opts: RunTestlistRunOptions): number {
+  const maxConcurrency = opts.concurrencyIsDefault ? 5 : opts.maxConcurrency;
+  if (maxConcurrency > 10)
+    throw localValidationError(
+      'max-concurrency',
+      'tunnel runs support at most 10 concurrent runs (default 5)',
+    );
+  return maxConcurrency;
+}
+
+/**
+ * What `run --testlist` would start. The list and its environments are read as
+ * a real run reads them, to tell whether it would open a tunnel; the tunnel is
+ * not opened and the port is not probed. Report and summary files are a run's
+ * results, so none is written.
+ */
+async function previewTestlistRun(
+  opts: RunTestlistRunOptions,
+  deps: TestListDeps,
+): Promise<RunPreview> {
+  const client = makeClient(opts, deps);
+  const listPath = `/testlist/${encodeURIComponent(opts.listId)}`;
+  const tunnelProjects = new Set<string>();
+  const skipped: NonNullable<RunPreview['skipped']> = [];
+  let testIds = opts.cases;
+  let list: CliTestListDetail | undefined;
+  try {
+    list = await readEnvironmentPreflight<CliTestListDetail>(client, listPath);
+  } catch (err) {
+    // As on a real run: an unreadable list is left to the request below to report.
+    if (err instanceof InterruptError) throw err;
+  }
+  const cache = new Map();
+  for (const test of list?.cases ?? []) {
+    if (opts.cases?.length && !opts.cases.includes(test.testId)) continue;
+    const target = await resolveEnvironmentRunTarget({
+      client,
+      testId: test.testId,
+      knownTest: test,
+      includeBackend: true,
+      environment: list!.projectEnvironments?.find(row => row.projectId === test.projectId)
+        ?.environmentName,
+      noWait: opts.noWait,
+      verbose: opts.verbose || opts.debug,
+      stderr: () => {},
+      cache,
+    });
+    if (!target) continue;
+    if (test.type === 'backend') skipped.push({ testId: test.testId, reason: 'backend-test' });
+    else tunnelProjects.add(test.projectId);
+  }
+  if (tunnelProjects.size) {
+    tunnelListConcurrency(opts);
+    // A tunnel run names its tests: the list's frontend tests, and any id the
+    // caller named that the list does not hold, for the server to report.
+    testIds = (list?.cases ?? [])
+      .filter(
+        test =>
+          !skipped.some(row => row.testId === test.testId) &&
+          (!opts.cases?.length || opts.cases.includes(test.testId)),
+      )
+      .map(test => test.testId);
+    testIds.push(...(opts.cases ?? []).filter(id => !list?.cases?.some(t => t.testId === id)));
+  }
+  const response = await previewRequest('run --testlist', () =>
+    client.post<{
+      projects: Array<RunPreviewProject | RunPreviewRefusal>;
+      notFound?: string[];
+      credits: number;
+    }>(`${listPath}/run/dry-run`, {
+      body: {
+        ...(testIds?.length ? { testIds } : {}),
+        ...(tunnelProjects.size ? { tunnel: true } : {}),
+      },
+    }),
+  );
+  const preview: RunPreview = {
+    dryRun: true,
+    projects: response.projects.map(entry =>
+      'refused' in entry ? entry : { ...entry, tunnel: tunnelProjects.has(entry.projectId) },
+    ),
+    ...(response.notFound?.length ? { notFound: response.notFound } : {}),
+    ...(tunnelProjects.size && skipped.length ? { skipped } : {}),
+    credits: response.credits,
+  };
+  makeOutput(opts.output, deps).print(preview, () => renderRunPreview(preview));
+  // The exit the run would make, in the order it makes them.
+  const starts = preview.projects.some(entry => !('refused' in entry));
+  if (preview.projects.length && !starts)
+    throw new CLIError('Nothing would start: every project of the list would be refused.', 6);
+  if (preview.notFound?.length)
+    throw new CLIError(
+      `${preview.notFound.length} test ID(s) not in this list: ${preview.notFound.join(' ')}`,
+      4,
+    );
+  if (!preview.projects.length && !opts.allowEmpty)
+    throw new CLIError(
+      'Nothing would start: the list has no test to run. Pass --allow-empty to exit 0 intentionally.',
+      5,
+    );
+  return preview;
+}
+
 /**
  * Dispatch selected list members and optionally collect their terminal results.
  * On interruption, emit acknowledged runs and settled outcomes before rethrowing;
@@ -650,31 +672,6 @@ async function runTestlistRunCore(opts: RunTestlistRunOptions, deps: TestListDep
   const out = makeOutput(opts.output, deps);
   const stderrFn = terminalSafeWriter(deps.stderr);
 
-  const idempotencyKey = opts.idempotencyKey ?? `cli-testlist-run-${randomUUID()}`;
-  emitIdempotencyKey(opts, deps, idempotencyKey, opts.idempotencyKey);
-
-  if (opts.dryRun) {
-    emitDryRunBanner(dryRunStderr(deps));
-    const path = `/api/cli/v1/testlist/${encodeURIComponent(opts.listId)}/run`;
-    const preview = previewRun(
-      [
-        {
-          method: 'POST',
-          path,
-          body: {
-            ...(opts.cases?.length ? { testIds: opts.cases } : {}),
-            maxConcurrency: opts.maxConcurrency,
-          },
-          idempotencyKey,
-        },
-      ],
-      opts.wait,
-      opts.wait,
-    );
-    out.print(preview, () => `dry-run: POST ${path}`);
-    return preview;
-  }
-
   // Under --wait, raise the per-request timeout to cover --timeout (see helper).
   const client =
     deps.environmentTunnel?.client ??
@@ -684,21 +681,20 @@ async function runTestlistRunCore(opts: RunTestlistRunOptions, deps: TestListDep
     const targets = deps.environmentTunnel.targets!;
     const groups = groupEnvironmentTargets(opts.cases ?? [...targets.keys()], targets);
     const responses: CliTestListRunResponse[] = [];
+    // The group whose launch has been sent and not yet answered.
+    let awaitingReceipt: string[] = [];
     try {
-      for (const [index, testIds] of groups.entries()) {
+      for (const testIds of groups) {
         const target = targets.get(testIds[0]!);
-        const suffix = groups.length > 1 ? `:group${index}` : '';
-        const response = await client.triggerTestListRun(
-          opts.listId,
-          {
-            testIds,
-            maxConcurrency: target ? deps.environmentTunnel.maxConcurrency : opts.maxConcurrency,
-            ...(target
-              ? { targetUrl: target.targetUrl, tunnelClientId: deps.environmentTunnel.clientId }
-              : {}),
-          },
-          { idempotencyKey: `${idempotencyKey.slice(0, 256 - suffix.length)}${suffix}` },
-        );
+        awaitingReceipt = testIds;
+        const response = await client.triggerTestListRun(opts.listId, {
+          testIds,
+          maxConcurrency: target ? deps.environmentTunnel.maxConcurrency : opts.maxConcurrency,
+          ...(target
+            ? { targetUrl: target.targetUrl, tunnelClientId: deps.environmentTunnel.clientId }
+            : {}),
+        });
+        awaitingReceipt = [];
         responses.push(response);
         if (target) {
           // The response also tells the tunnel which launch each result is in.
@@ -724,7 +720,10 @@ async function runTestlistRunCore(opts: RunTestlistRunOptions, deps: TestListDep
         }
       }
     } catch (err) {
-      if (responses.length)
+      // A first group with no receipt still has something to report: it may
+      // have started, and the groups after it were never sent.
+      const unconfirmed = writeOutcomeUnknown(err) ? awaitingReceipt : [];
+      if (responses.length || unconfirmed.length)
         await emitEnvironmentDispatchPartial(
           responses,
           groups.flat(),
@@ -734,6 +733,7 @@ async function runTestlistRunCore(opts: RunTestlistRunOptions, deps: TestListDep
           err,
           deps.environmentTunnel,
           NOT_A_MEMBER_NOTE,
+          unconfirmed,
         );
       throw err;
     }
@@ -750,14 +750,10 @@ async function runTestlistRunCore(opts: RunTestlistRunOptions, deps: TestListDep
         : {}),
     };
   } else {
-    resp = await client.triggerTestListRun(
-      opts.listId,
-      {
-        ...(opts.cases?.length ? { testIds: opts.cases } : {}),
-        maxConcurrency: opts.maxConcurrency,
-      },
-      { idempotencyKey },
-    );
+    resp = await client.triggerTestListRun(opts.listId, {
+      ...(opts.cases?.length ? { testIds: opts.cases } : {}),
+      maxConcurrency: opts.maxConcurrency,
+    });
   }
 
   // Partial `--case` miss: some ids were not members of this list. The matched
@@ -775,6 +771,9 @@ async function runTestlistRunCore(opts: RunTestlistRunOptions, deps: TestListDep
   }
 
   const { accepted, ...dispatchMetadata } = resp;
+  // The server decides healing per run and still sends its decision for older
+  // CLIs; it is not part of this CLI's output.
+  delete (dispatchMetadata as { autoHeal?: unknown }).autoHeal;
   const runIds = launchIds(accepted);
   const receipts = runIds.map(runId => ({ runId }));
   const dispatched = accepted.map(listResultReceipt);
@@ -1165,24 +1164,17 @@ export function createTestListCommand(deps: TestListDeps = {}): Command {
       collectRepeatable,
       [] as string[],
     )
-    .option('--idempotency-key <key>', 'caller-supplied idempotency key (1-256 chars)')
     .addHelpText('after', GLOBAL_OPTS_HINT)
-    .action(
-      async (
-        cmdOpts: { name?: string; projectEnv?: string[]; idempotencyKey?: string },
-        command: Command,
-      ) => {
-        await runTestlistCreate(
-          {
-            ...resolveCommonOptions(command, deps.env),
-            name: cmdOpts.name,
-            projectEnv: cmdOpts.projectEnv,
-            idempotencyKey: cmdOpts.idempotencyKey,
-          },
-          deps,
-        );
-      },
-    );
+    .action(async (cmdOpts: { name?: string; projectEnv?: string[] }, command: Command) => {
+      await runTestlistCreate(
+        {
+          ...resolveCommonOptions(command, deps.env),
+          name: cmdOpts.name,
+          projectEnv: cmdOpts.projectEnv,
+        },
+        deps,
+      );
+    });
 
   testlist
     .command('update <list-id>')
@@ -1195,7 +1187,6 @@ export function createTestListCommand(deps: TestListDeps = {}): Command {
       [] as string[],
     )
     .option('--clear-project-env', 'remove all environment mappings from the list')
-    .option('--idempotency-key <key>', 'caller-supplied idempotency key (1-256 chars)')
     .addHelpText('after', GLOBAL_OPTS_HINT)
     .action(
       async (
@@ -1204,7 +1195,6 @@ export function createTestListCommand(deps: TestListDeps = {}): Command {
           name?: string;
           projectEnv?: string[];
           clearProjectEnv?: boolean;
-          idempotencyKey?: string;
         },
         command: Command,
       ) => {
@@ -1215,7 +1205,6 @@ export function createTestListCommand(deps: TestListDeps = {}): Command {
             name: cmdOpts.name,
             projectEnv: cmdOpts.projectEnv,
             clearProjectEnv: cmdOpts.clearProjectEnv,
-            idempotencyKey: cmdOpts.idempotencyKey,
           },
           deps,
         );
@@ -1226,20 +1215,27 @@ export function createTestListCommand(deps: TestListDeps = {}): Command {
     .command('delete <list-id>')
     .description('Delete a test list and its schedules (requires --confirm)')
     .option('--confirm', 'confirm the destructive delete (required unless --dry-run)')
-    .option('--idempotency-key <key>', 'caller-supplied idempotency key (1-256 chars)')
+    .option(
+      '--dry-run',
+      'List the schedules that would be deleted with the list, and delete nothing',
+    )
     .addHelpText('after', GLOBAL_OPTS_HINT)
     .action(
       async (
         listId: string,
-        cmdOpts: { confirm?: boolean; idempotencyKey?: string },
+        cmdOpts: { confirm?: boolean; dryRun?: boolean },
         command: Command,
       ) => {
+        const common = resolveCommonOptions(command, deps.env);
+        if (cmdOpts.dryRun) {
+          await runTestlistDeletePreview({ ...common, listId }, deps);
+          return;
+        }
         await runTestlistDelete(
           {
-            ...resolveCommonOptions(command, deps.env),
+            ...common,
             listId,
             confirm: cmdOpts.confirm,
-            idempotencyKey: cmdOpts.idempotencyKey,
           },
           deps,
         );
@@ -1249,13 +1245,12 @@ export function createTestListCommand(deps: TestListDeps = {}): Command {
   testlist
     .command('add <list-id> <test-id...>')
     .description('Add one or more tests to a test list')
-    .option('--idempotency-key <key>', 'caller-supplied idempotency key (1-256 chars)')
     .addHelpText('after', GLOBAL_OPTS_HINT)
     .action(
       async (
         listId: string,
         testIds: string[],
-        cmdOpts: { idempotencyKey?: string },
+        _cmdOpts: Record<string, never>,
         command: Command,
       ) => {
         await runTestlistAdd(
@@ -1263,7 +1258,6 @@ export function createTestListCommand(deps: TestListDeps = {}): Command {
             ...resolveCommonOptions(command, deps.env),
             listId,
             testIds,
-            idempotencyKey: cmdOpts.idempotencyKey,
           },
           deps,
         );
@@ -1273,13 +1267,12 @@ export function createTestListCommand(deps: TestListDeps = {}): Command {
   testlist
     .command('remove <list-id> <test-id...>')
     .description('Remove one or more tests from a test list')
-    .option('--idempotency-key <key>', 'caller-supplied idempotency key (1-256 chars)')
     .addHelpText('after', GLOBAL_OPTS_HINT)
     .action(
       async (
         listId: string,
         testIds: string[],
-        cmdOpts: { idempotencyKey?: string },
+        _cmdOpts: Record<string, never>,
         command: Command,
       ) => {
         await runTestlistRemove(
@@ -1287,7 +1280,6 @@ export function createTestListCommand(deps: TestListDeps = {}): Command {
             ...resolveCommonOptions(command, deps.env),
             listId,
             testIds,
-            idempotencyKey: cmdOpts.idempotencyKey,
           },
           deps,
         );
@@ -1305,11 +1297,10 @@ export async function runTestlistRunFromCommand(
   deps: TestListDeps = {},
 ): Promise<void> {
   const opts = command.opts<{
+    dryRun?: boolean;
     wait?: boolean;
-    skipPreflight?: boolean;
     timeout?: string;
     maxConcurrency?: string;
-    idempotencyKey?: string;
     report?: string;
     reportFile?: string;
     reportSuiteName?: string;
@@ -1320,15 +1311,14 @@ export async function runTestlistRunFromCommand(
   await runTestlistRun(
     {
       ...resolveCommonOptions(command, deps.env),
+      dryRun: opts.dryRun === true,
       listId,
       cases: testIds.length ? testIds : undefined,
       wait: opts.wait === true,
       noWait: command.getOptionValueSource('wait') === 'cli' && opts.wait === false,
-      skipPreflight: opts.skipPreflight === true,
       concurrencyIsDefault: opts.maxConcurrency === undefined,
       timeoutSeconds: parseTestlistTimeoutFlag(opts.timeout),
       maxConcurrency: parseTestlistConcurrencyFlag(opts.maxConcurrency),
-      idempotencyKey: opts.idempotencyKey,
       report: parseJUnitReportFormat(opts.report),
       reportFile: opts.reportFile,
       reportSuiteName: opts.reportSuiteName,

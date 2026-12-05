@@ -137,7 +137,6 @@ it.each([
   ['json', 'cancel'],
 ])('rejects a lifecycle concurrency option in %s output for %s', async (output, child) => {
   const result = await runCli([
-    '--dry-run',
     '--output',
     output,
     'run',

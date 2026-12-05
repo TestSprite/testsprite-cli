@@ -49,7 +49,8 @@ describe('redactDeep', () => {
   });
 
   it('does not redact a boolean presence flag even though its name contains "credentials"', () => {
-    // CliProjectEnvironment.hasCredentials is a presence flag, not a secret.
+    // A presence flag whose name ends in `credentials` is not a secret: the
+    // string-only guard leaves the boolean alone.
     expect(redactDeep({ hasCredentials: true })).toEqual({ hasCredentials: true });
   });
 

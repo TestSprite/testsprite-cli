@@ -6,8 +6,7 @@ export interface PlanEnvironment {
   name: string;
   url: string;
   isDefault: boolean;
-  authMode: string;
-  hasCredentials: boolean;
+  signIn: { mode: string; username: string | null };
 }
 
 /**
@@ -21,11 +20,11 @@ export function environmentNotes(environment: PlanEnvironment): string[] {
   // it can neither start one nor take the words after it.
   const name = terminalSafeLine(environment.name);
   const notes: string[] = [];
-  if (environment.authMode === 'manual') {
+  if (environment.signIn.mode === 'manual') {
     notes.push(
       `The "${name}" environment signs in by hand (single sign-on). The agent can't reuse that sign-in yet: it covers what it reaches without signing in, and a person can sign in once in the conversation's live browser.`,
     );
-  } else if (environment.authMode === 'account' && !environment.hasCredentials) {
+  } else if (environment.signIn.mode === 'account' && environment.signIn.username === null) {
     notes.push(
       `The "${name}" environment has no test account stored, so the agent may only reach what needs no sign-in. A person adds one in the Portal (project → Settings → Environments → ${name}).`,
     );

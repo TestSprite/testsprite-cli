@@ -430,6 +430,19 @@ export interface TransportErrorOptions {
  * Network/transport failure not associated with a server envelope. Treated
  * as `UNAVAILABLE` for exit-code purposes per design §8.2.
  */
+/**
+ * Whether a failed write may have been applied: no answer came back, the
+ * server faulted, or it answered 2xx with a body the CLI could not read.
+ * An error raised here with no HTTP status is unknown only when it says the
+ * service was unreachable; a local refusal (a bad id, a bad option) means the
+ * request was never sent.
+ */
+export function writeOutcomeUnknown(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return true;
+  if (err.httpStatus === undefined) return err.code === 'UNAVAILABLE';
+  return err.httpStatus >= 500 || (err.httpStatus >= 200 && err.httpStatus < 300);
+}
+
 export class TransportError extends ApiError {
   constructor(message: string, requestId = 'local', options: TransportErrorOptions = {}) {
     super({
@@ -437,7 +450,7 @@ export class TransportError extends ApiError {
       message,
       nextAction:
         options.nextAction ??
-        'Service is temporarily unavailable. The CLI retries with exponential backoff; if this persists, report it.',
+        'Service is temporarily unavailable. A command that changes or launches something may have been applied: check before running it again. If this persists, report it.',
       requestId,
       details: options.details ?? {},
     });
@@ -591,6 +604,9 @@ function isAmbiguousOrgConflict(rawCode: string, details: Record<string, unknown
   return rawCode === 'CONFLICT' && details.reason === 'ambiguous_org';
 }
 
+/** `details.reason` of the 404 a server gives for a route it does not have. */
+export const ROUTE_MISSING_REASON = 'route-missing';
+
 function parseEnvelopeBody(raw: unknown, httpStatus?: number, apiUrl?: string): ErrorEnvelopeBody {
   if (typeof raw !== 'object' || raw === null) {
     const fallbackCode = codeFromHttpStatus(httpStatus);
@@ -602,7 +618,7 @@ function parseEnvelopeBody(raw: unknown, httpStatus?: number, apiUrl?: string): 
           : `Server returned ${httpStatus} without an error envelope.`,
       nextAction:
         fallbackCode === 'INTERNAL'
-          ? 'Server error. Retry once; if it persists, report the `requestId` to support@testsprite.com.'
+          ? 'Server error. A command that changes or launches something may have been applied: check before running it again. If it persists, report the `requestId` to support@testsprite.com.'
           : '',
       requestId: 'unknown',
       details: {},
@@ -694,7 +710,10 @@ function parseEnvelopeBody(raw: unknown, httpStatus?: number, apiUrl?: string): 
         ? 'Verify the CLI is targeting the right environment (check `testsprite auth status` for `env`), and confirm that backend deployment includes this endpoint — it may need a newer backend release.'
         : '',
       requestId: 'unknown',
-      details: { statusCode: obj.statusCode },
+      details: {
+        statusCode: obj.statusCode,
+        ...(isRouteMissing404 ? { reason: ROUTE_MISSING_REASON } : {}),
+      },
     };
   }
 

@@ -31,6 +31,11 @@ export function fixture(
     },
     sleep: config.sleep ?? (async () => {}),
     shutdown: config.shutdown,
+    // The app is up: the check that something listens on the port connects at once.
+    localPortProbeDeps: {
+      connect: async () => {},
+      resolveCandidates: async (host: string, port: number) => [{ host, port }],
+    },
     createTunnelClient: () => ({
       start: async () => {},
       stop: async () => {
@@ -103,6 +108,18 @@ export function fixture(
           }),
         );
       }
+      const preview = path.match(/^\/projects\/([^/]+)\/runs\/dry-run$/);
+      if (preview && call.method === 'POST')
+        return json({
+          projectId: preview[1],
+          total: 1,
+          tests: [{ testId: 'test-0', title: 'test-0', requested: true }],
+          held: [],
+          environment: { id: `env-${preview[1]}`, name: 'default' },
+          createsEnvironment: false,
+          targetUrl: (call.body?.targetUrl as string) ?? envUrl(preview[1]!),
+          credits: 0.5,
+        });
       if (path === '/results') {
         const runId = url.searchParams.get('run')!;
         return json(
@@ -156,8 +173,7 @@ export function fixture(
     run: (args: string[]) =>
       createRunCommand(deps)
         .option('--output <mode>')
-        .option('--dry-run')
-        .parseAsync([...args, '--skip-preflight', '--output', 'json'], { from: 'user' }),
+        .parseAsync([...args, '--output', 'json'], { from: 'user' }),
   };
 }
 export const cases = (count: number, projectId = 'P'): Case[] =>

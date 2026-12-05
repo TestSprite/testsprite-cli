@@ -49,9 +49,6 @@ describe('a line that names an environment', () => {
     expect(await announced(local, {})).toEqual([
       'Environment "stg forged: line" is on this machine (http://localhost:3000) — opening a tunnel.',
     ]);
-    expect(await announced(local, { dryRun: true })).toEqual([
-      'Would open a tunnel to http://localhost:3000 (environment "stg forged: line").',
-    ]);
   });
 
   it('says nothing for a run aimed at an address of its own (a CI preview)', async () => {
@@ -149,16 +146,6 @@ describe('environment preflight and diagnostics', () => {
     expect(f.stderr).toHaveBeenCalledTimes(1);
     expect(f.get).toHaveBeenCalledTimes(1);
   });
-  it('describes an automatic dry-run tunnel without minting', async () => {
-    const f = resolver([{ name: 'dev', url: 'http://localhost:3000', isDefault: true }]);
-    expect(await resolveEnvironmentRunTarget({ ...f.args, dryRun: true })).toMatchObject({
-      targetUrl: 'http://localhost:3000',
-      automatic: true,
-    });
-    expect(f.stderr).toHaveBeenCalledWith(
-      'Would open a tunnel to http://localhost:3000 (environment "dev").',
-    );
-  });
   it('names the environment on automatic port refusal and preserves classification', async () => {
     await expect(
       assertLocalPortListening('localhost', 3000, { environmentName: 'dev' }, vi.fn(), {
@@ -170,8 +157,7 @@ describe('environment preflight and diagnostics', () => {
     ).rejects.toMatchObject({
       exitCode: 5,
       code: 'VALIDATION_ERROR',
-      message:
-        'Nothing is listening on localhost:3000 (environment "dev"). Start your app or run with --skip-preflight.',
+      message: 'Nothing is listening on localhost:3000 (environment "dev").',
       details: { field: 'local', reason: 'local-port-not-listening' },
     });
   });
@@ -324,7 +310,7 @@ describe('withEnvironmentTunnel: execution ownership', () => {
             created: null,
             modified: null,
             targetUrl: null,
-            dashboardUrl: null,
+            portalUrl: null,
           },
           results: [resultLine({ runId: 'exec_a', resultId: 'result_a', testStatus: 'PASSED' })],
         },
@@ -347,7 +333,7 @@ describe('withEnvironmentTunnel: execution ownership', () => {
             created: null,
             modified: null,
             targetUrl: null,
-            dashboardUrl: null,
+            portalUrl: null,
           },
           results: [],
         },
@@ -382,18 +368,12 @@ describe('withEnvironmentTunnel: execution ownership', () => {
     expect(h.calls.filter(call => call.endsWith('/cancel'))).toEqual(['POST /runs/exec_a/cancel']);
     expect(h.calls.at(-1)).toBe(`DELETE /tunnel/${clientId}`);
   });
-  it('respects the explicit cancellation opt-out while closing its owned tunnel', async () => {
+  it('always cancels a run still unfinished when its owned tunnel closes', async () => {
     const h = harness();
-    await withEnvironmentTunnel(
-      { ...h.opts, cancelOnInterrupt: false },
-      h.deps,
-      [],
-      'run',
-      async context => {
-        await context.confirm({ tunnelClientId: clientId }, ['exec_a']);
-      },
-    );
-    expect(h.calls.some(call => call.endsWith('/cancel'))).toBe(false);
+    await withEnvironmentTunnel(h.opts, h.deps, [], 'run', async context => {
+      await context.confirm({ tunnelClientId: clientId }, ['exec_a']);
+    });
+    expect(h.calls.filter(call => call.endsWith('/cancel'))).toEqual(['POST /runs/exec_a/cancel']);
     expect(h.calls.at(-1)).toBe(`DELETE /tunnel/${clientId}`);
   });
 });

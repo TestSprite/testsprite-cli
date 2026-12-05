@@ -632,12 +632,12 @@ describe('tunnel start', () => {
       details: { reason: 'data-plane-unreachable', clientId: PLAINTEXT_MINT_BODY.clientId },
     });
     expect((error as Error).message).toContain('tunnel.example:7400');
-    expect((error as Error).message).toMatch(/self-hosted tunnel service/i);
+    expect((error as Error).message).toMatch(/the tunnel service at/i);
     expect((error as Error).message).toMatch(/egress firewall/i);
     expect((error as Error).message).not.toContain('NODE_EXTRA_CA_CERTS');
     expect((error as Error).message).not.toContain('port 443');
     expect((error as ApiError).nextAction).toContain('tunnel.example:7400');
-    expect((error as ApiError).nextAction).toMatch(/self-hosted tunnel service/i);
+    expect((error as ApiError).nextAction).toMatch(/the tunnel service at/i);
     expect((error as ApiError).nextAction).toMatch(/egress firewall/i);
     expect((error as ApiError).nextAction).not.toContain('TLS');
     expect((error as ApiError).nextAction).not.toContain('NODE_EXTRA_CA_CERTS');
@@ -747,26 +747,6 @@ describe('tunnel list', () => {
       nextAction:
         'Stop a tunnel you know the id of with `testsprite tunnel stop <client-id>`, or wait for it to expire.',
     });
-  });
-
-  it('uses the canned sample under dry run without real network', async () => {
-    const fetchImpl = vi.fn();
-    const stdout: string[] = [];
-    const stderr: string[] = [];
-    await runTunnelList(
-      { profile: 'default', output: 'json', debug: false, dryRun: true },
-      {
-        ...makeCreds(),
-        fetchImpl: fetchImpl as unknown as typeof fetch,
-        stdout: line => stdout.push(line),
-        stderr: line => stderr.push(line),
-      },
-    );
-    expect(fetchImpl).not.toHaveBeenCalled();
-    expect(JSON.parse(stdout[0]!)).toMatchObject({
-      tunnels: [{ status: 'online' }, { status: 'offline' }],
-    });
-    expect(stderr.join('\n')).toContain('[dry-run]');
   });
 });
 
@@ -1244,40 +1224,6 @@ describe('tunnel stop', () => {
     }
   });
 
-  it.each([false, true])(
-    'previews every sample delete with confirm=%s and sends no real DELETE under dry run',
-    async confirm => {
-      const fetchImpl = vi.fn();
-      const stdout: string[] = [];
-      const stderr: string[] = [];
-      await runTunnelStop(
-        {
-          profile: 'default',
-          output: 'text',
-          debug: false,
-          all: true,
-          confirm,
-          dryRun: true,
-        } as Parameters<typeof runTunnelStop>[0],
-        {
-          ...makeCreds(),
-          fetchImpl: fetchImpl as unknown as typeof fetch,
-          stdout: line => stdout.push(line),
-          stderr: line => stderr.push(line),
-        },
-      );
-      expect(fetchImpl).not.toHaveBeenCalled();
-      expect(stderr.join('\n')).toContain('WARNING: the preview below uses sample data');
-      expect(stderr.join('\n')).toContain('[dry-run]');
-      expect(stdout.join('\n')).toContain(
-        'DELETE /api/cli/v1/tunnel/00000000-0000-4000-8000-000000000001',
-      );
-      expect(stdout.join('\n')).toContain(
-        'DELETE /api/cli/v1/tunnel/00000000-0000-4000-8000-000000000002',
-      );
-    },
-  );
-
   it('propagates an auth error from the initial list without attempting deletion', async () => {
     const seen: string[] = [];
     const error = await runTunnelStop(
@@ -1515,10 +1461,10 @@ describe.each([
       expect(fetchImpl).not.toHaveBeenCalled();
     });
 
-    it('renders the local error and exits 5 in the built CLI, including dry run', () => {
+    it('renders the local error and exits 5 in the built CLI', () => {
       const result = spawnSync(
         process.execPath,
-        ['dist/index.js', '--dry-run', '--output', output, 'tunnel', name, 'bad-id'],
+        ['dist/index.js', '--output', output, 'tunnel', name, 'bad-id'],
         { encoding: 'utf8', env: { ...process.env, TESTSPRITE_TELEMETRY: 'off' } },
       );
       expect(result.status).toBe(5);
@@ -1535,24 +1481,5 @@ describe.each([
         expect(result.stderr).toContain(`Error: ${INVALID_CLIENT_ID_MESSAGE}`);
       }
     });
-  });
-});
-
-describe('tunnel — dry run', () => {
-  it('makes no network calls and constructs no client', async () => {
-    const fetchImpl = vi.fn();
-    const tunnel = fakeTunnel();
-    await runTunnelStart(
-      { profile: 'default', output: 'json', debug: false, dryRun: true },
-      {
-        ...makeCreds(),
-        fetchImpl: fetchImpl as unknown as typeof globalThis.fetch,
-        stdout: () => {},
-        stderr: () => {},
-        createTunnelClient: tunnel.factory,
-      },
-    );
-    expect(fetchImpl).not.toHaveBeenCalled();
-    expect(tunnel.calls.start).toBe(0);
   });
 });

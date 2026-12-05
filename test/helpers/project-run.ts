@@ -2,7 +2,13 @@
 import type { ProjectRunResponse, RunResponse } from '../../src/lib/runs.types.js';
 import type { ResultLine, ResultList, ResultRun } from '../../src/lib/result/types.js';
 
-export function projectRun(overrides: Partial<ProjectRunResponse> = {}): ProjectRunResponse {
+/**
+ * A launch as the server sends it. The server still echoes its `autoHeal`
+ * decision for older CLIs; this CLI drops it, so the fixture keeps sending it.
+ */
+export function projectRun(
+  overrides: Partial<ProjectRunResponse> = {},
+): ProjectRunResponse & { autoHeal: boolean } {
   return {
     runId: 'exec_abc',
     projectId: 'project_1',
@@ -28,7 +34,7 @@ export function runListing(
       created: '2026-05-15T10:00:00.000Z',
       modified: '2026-05-15T10:01:00.000Z',
       targetUrl: 'https://example.com',
-      dashboardUrl: null,
+      portalUrl: null,
       ...state,
     },
     results,

@@ -60,15 +60,15 @@ describe('HttpClient.triggerRun', () => {
       } satisfies TriggerRunResponse);
     });
     const client = makeClient(fetchImpl as unknown as typeof fetch);
-    await client.triggerRun('test_abc', { source: 'cli' }, { idempotencyKey: 'key-1' });
+    await client.triggerRun('test_abc', { source: 'cli' });
     expect(capturedUrl).toContain('/tests/test_abc/runs');
   });
 
-  it('sends Idempotency-Key header', async () => {
-    let capturedIdempotencyKey = '';
+  it('sends no Idempotency-Key header', async () => {
+    let capturedIdempotencyKey: string | null = 'unset';
     const fetchImpl = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
       const headers = new Headers(init?.headers);
-      capturedIdempotencyKey = headers.get('idempotency-key') ?? '';
+      capturedIdempotencyKey = headers.get('idempotency-key');
       return jsonResponse({
         resultId: 'run_1',
         status: 'queued',
@@ -78,8 +78,8 @@ describe('HttpClient.triggerRun', () => {
       } satisfies TriggerRunResponse);
     });
     const client = makeClient(fetchImpl as unknown as typeof fetch);
-    await client.triggerRun('test_abc', { source: 'cli' }, { idempotencyKey: 'my-key-123' });
-    expect(capturedIdempotencyKey).toBe('my-key-123');
+    await client.triggerRun('test_abc', { source: 'cli' });
+    expect(capturedIdempotencyKey).toBeNull();
   });
 
   it('sends body with source=cli (no targetUrl when absent)', async () => {
@@ -96,7 +96,7 @@ describe('HttpClient.triggerRun', () => {
     });
     const client = makeClient(fetchImpl as unknown as typeof fetch);
     const body: TriggerRunBody = { source: 'cli' };
-    await client.triggerRun('test_abc', body, { idempotencyKey: 'k' });
+    await client.triggerRun('test_abc', body);
     const parsed = JSON.parse(capturedBody) as Record<string, unknown>;
     expect(parsed.source).toBe('cli');
     expect(parsed.targetUrl).toBeUndefined();
@@ -116,7 +116,7 @@ describe('HttpClient.triggerRun', () => {
     });
     const client = makeClient(fetchImpl as unknown as typeof fetch);
     const body: TriggerRunBody = { source: 'cli', targetUrl: 'https://staging.example.com' };
-    await client.triggerRun('test_abc', body, { idempotencyKey: 'k' });
+    await client.triggerRun('test_abc', body);
     const parsed = JSON.parse(capturedBody) as Record<string, unknown>;
     expect(parsed.targetUrl).toBe('https://staging.example.com');
   });
@@ -131,16 +131,17 @@ describe('HttpClient.triggerRun', () => {
     };
     const fetchImpl = vi.fn(async () => jsonResponse(triggerResp));
     const client = makeClient(fetchImpl as unknown as typeof fetch);
-    const result = await client.triggerRun('test_1', { source: 'cli' }, { idempotencyKey: 'k' });
+    const result = await client.triggerRun('test_1', { source: 'cli' });
     expect(result).toEqual(triggerResp);
   });
 
   it('propagates CONFLICT (409) as ApiError', async () => {
     const fetchImpl = vi.fn(async () => errorEnvelopeResponse(409, 'CONFLICT'));
     const client = makeClient(fetchImpl as unknown as typeof fetch);
-    await expect(
-      client.triggerRun('test_1', { source: 'cli' }, { idempotencyKey: 'k' }),
-    ).rejects.toMatchObject({ code: 'CONFLICT', exitCode: 6 });
+    await expect(client.triggerRun('test_1', { source: 'cli' })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      exitCode: 6,
+    });
   });
 
   // Item 7 regression: triggerRun MUST NOT retry on 409 CONFLICT.
@@ -155,9 +156,10 @@ describe('HttpClient.triggerRun', () => {
       return errorEnvelopeResponse(409, 'CONFLICT');
     });
     const client = makeClient(fetchImpl as unknown as typeof fetch);
-    await expect(
-      client.triggerRun('test_1', { source: 'cli' }, { idempotencyKey: 'k' }),
-    ).rejects.toMatchObject({ code: 'CONFLICT', exitCode: 6 });
+    await expect(client.triggerRun('test_1', { source: 'cli' })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      exitCode: 6,
+    });
     // Only one POST must have been sent — no retry
     expect(callCount).toBe(1);
   });
@@ -177,9 +179,7 @@ describe('HttpClient.triggerRun', () => {
       } satisfies TriggerRunResponse);
     });
     const client = makeClient(fetchImpl as unknown as typeof fetch);
-    const err = await client
-      .triggerRun('test_1', { source: 'cli' }, { idempotencyKey: 'k' })
-      .catch(e => e);
+    const err = await client.triggerRun('test_1', { source: 'cli' }).catch(e => e);
     // Must have received CONFLICT, not a run envelope
     expect(err).toMatchObject({ code: 'CONFLICT' });
     // Fetch was called exactly once — never observed the would-be 200
@@ -189,9 +189,10 @@ describe('HttpClient.triggerRun', () => {
   it('propagates VALIDATION_ERROR (400) as ApiError', async () => {
     const fetchImpl = vi.fn(async () => errorEnvelopeResponse(400, 'VALIDATION_ERROR'));
     const client = makeClient(fetchImpl as unknown as typeof fetch);
-    await expect(
-      client.triggerRun('test_1', { source: 'cli' }, { idempotencyKey: 'k' }),
-    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR', exitCode: 5 });
+    await expect(client.triggerRun('test_1', { source: 'cli' })).rejects.toMatchObject({
+      code: 'VALIDATION_ERROR',
+      exitCode: 5,
+    });
   });
 
   it('URL-encodes special characters in testId', async () => {
@@ -207,7 +208,7 @@ describe('HttpClient.triggerRun', () => {
       } satisfies TriggerRunResponse);
     });
     const client = makeClient(fetchImpl as unknown as typeof fetch);
-    await client.triggerRun('test/abc', { source: 'cli' }, { idempotencyKey: 'k' });
+    await client.triggerRun('test/abc', { source: 'cli' });
     expect(capturedUrl).toContain('test%2Fabc');
   });
 });
@@ -343,11 +344,7 @@ describe('HttpClient.triggerRunWithMeta', () => {
       });
     });
     const client = makeClient(fetchImpl as unknown as typeof fetch);
-    const result = await client.triggerRunWithMeta(
-      'test_1',
-      { source: 'cli' },
-      { idempotencyKey: 'k' },
-    );
+    const result = await client.triggerRunWithMeta('test_1', { source: 'cli' });
     expect(result.body).toEqual(triggerResp);
     expect(result.requestId).toMatch(/^cli_/);
     expect(result.status).toBe(200);
@@ -394,7 +391,7 @@ describe('HttpClient — onTransition callback', () => {
       random: () => 0,
       onTransition: msg => transitions.push(msg),
     });
-    await client.triggerRun('test_1', { source: 'cli' }, { idempotencyKey: 'k' });
+    await client.triggerRun('test_1', { source: 'cli' });
     expect(transitions.length).toBeGreaterThan(0);
     expect(transitions[0]).toMatch(/Rate limited/i);
   });
@@ -413,9 +410,10 @@ describe('HttpClient new methods — auth guard', () => {
       fetchImpl: fetchImpl as unknown as typeof fetch,
       sleep: () => Promise.resolve(),
     });
-    await expect(
-      client.triggerRun('test_1', { source: 'cli' }, { idempotencyKey: 'k' }),
-    ).rejects.toMatchObject({ code: 'AUTH_REQUIRED', exitCode: 3 });
+    await expect(client.triggerRun('test_1', { source: 'cli' })).rejects.toMatchObject({
+      code: 'AUTH_REQUIRED',
+      exitCode: 3,
+    });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -485,9 +483,7 @@ describe('HttpClient.triggerRun — INSUFFICIENT_CREDITS vs RATE_LIMITED retry',
       return creditsEnvelopeResponse();
     });
     const client = makeClient(fetchImpl as unknown as typeof fetch);
-    const err = await client
-      .triggerRun('test_1', { source: 'cli' }, { idempotencyKey: 'k' })
-      .catch(e => e);
+    const err = await client.triggerRun('test_1', { source: 'cli' }).catch(e => e);
     expect(err.code).toBe('INSUFFICIENT_CREDITS');
     expect(err.exitCode).toBe(12);
     expect(callCount).toBe(1);
@@ -496,9 +492,7 @@ describe('HttpClient.triggerRun — INSUFFICIENT_CREDITS vs RATE_LIMITED retry',
   it('INSUFFICIENT_CREDITS nextAction contains billing link', async () => {
     const fetchImpl = vi.fn(async () => creditsEnvelopeResponse());
     const client = makeClient(fetchImpl as unknown as typeof fetch);
-    const err = await client
-      .triggerRun('test_1', { source: 'cli' }, { idempotencyKey: 'k' })
-      .catch(e => e);
+    const err = await client.triggerRun('test_1', { source: 'cli' }).catch(e => e);
     expect(err.nextAction).toContain('settings/billing');
   });
 
@@ -516,9 +510,7 @@ describe('HttpClient.triggerRun — INSUFFICIENT_CREDITS vs RATE_LIMITED retry',
       sleep: () => Promise.resolve(),
       random: () => 0,
     });
-    const err = await client
-      .triggerRun('test_1', { source: 'cli' }, { idempotencyKey: 'k' })
-      .catch(e => e);
+    const err = await client.triggerRun('test_1', { source: 'cli' }).catch(e => e);
     expect(err.code).toBe('RATE_LIMITED');
     expect(err.exitCode).toBe(11);
     // MAX_ATTEMPTS_RATE_LIMITED = 3; default triggerRun has retryOnRateLimit=true
@@ -576,7 +568,7 @@ describe('HttpClient.triggerBatchRunFresh — whole-request 429', () => {
       .mockResolvedValueOnce(rateLimited(reason, '5'))
       .mockResolvedValueOnce(jsonResponse(okBody));
     const client = clientWith(fetchImpl as unknown as typeof fetch, sleeps);
-    const resp = await client.triggerBatchRunFresh(body, { idempotencyKey: 'k' });
+    const resp = await client.triggerBatchRunFresh(body);
     expect(resp.accepted).toHaveLength(1);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(sleeps).toContain(5000);
@@ -586,7 +578,7 @@ describe('HttpClient.triggerBatchRunFresh — whole-request 429', () => {
     const sleeps: number[] = [];
     const fetchImpl = vi.fn(async () => rateLimited('admission_busy', '5'));
     const client = clientWith(fetchImpl as unknown as typeof fetch, sleeps);
-    const err = await client.triggerBatchRunFresh(body, { idempotencyKey: 'k' }).catch(e => e);
+    const err = await client.triggerBatchRunFresh(body).catch(e => e);
     expect(err.code).toBe('RATE_LIMITED');
     expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
@@ -595,7 +587,7 @@ describe('HttpClient.triggerBatchRunFresh — whole-request 429', () => {
     const sleeps: number[] = [];
     const fetchImpl = vi.fn(async () => rateLimited('inflight_cap', '30'));
     const client = clientWith(fetchImpl as unknown as typeof fetch, sleeps);
-    const err = await client.triggerBatchRunFresh(body, { idempotencyKey: 'k' }).catch(e => e);
+    const err = await client.triggerBatchRunFresh(body).catch(e => e);
     expect(err.code).toBe('RATE_LIMITED');
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });

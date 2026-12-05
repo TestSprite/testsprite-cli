@@ -1,7 +1,9 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ensureStateGitignore } from '../git-utils.js';
-import { CLIError } from '../errors.js';
+import { CLIError, InterruptError } from '../errors.js';
+import type { OutputMode } from '../output.js';
+import { terminalSafeLine } from '../terminal-text.js';
 
 /**
  * What the CLI remembers in a working folder (`.testsprite/agent.json`): the
@@ -21,8 +23,20 @@ const STATE_FILE = 'agent.json';
 
 export interface ContextDeps {
   env?: NodeJS.ProcessEnv;
-  /** The folder the state lives in: the repository root, else the working directory. */
-  root: string;
+  /**
+   * The folder the state lives in: the repository root, else the working
+   * directory. Given as a function, it is asked only when the state is needed,
+   * so a command told its project never asks git for the root.
+   */
+  root: string | (() => string);
+}
+
+/** The help text of `--project <id>` on every command that takes its project this way. */
+export const PROJECT_OPTION_HELP =
+  'project id (default: TESTSPRITE_PROJECT_ID, else the one last used in this folder)';
+
+function rootOf(deps: ContextDeps): string {
+  return typeof deps.root === 'function' ? deps.root() : deps.root;
 }
 
 function readState(root: string): FolderState {
@@ -55,7 +69,7 @@ export interface ResolvedProject {
 export function resolveProject(flag: string | undefined, deps: ContextDeps): ResolvedProject {
   const given = flag?.trim() || (deps.env ?? process.env).TESTSPRITE_PROJECT_ID?.trim();
   if (given) return { projectId: given, remembered: false };
-  const projectId = readState(deps.root).projectId;
+  const projectId = readState(rootOf(deps)).projectId;
   if (!projectId) {
     throw new CLIError(
       'No project. Pass --project <id> (see `testsprite project list`) or set TESTSPRITE_PROJECT_ID; ' +
@@ -70,6 +84,58 @@ export function resolveProject(flag: string | undefined, deps: ContextDeps): Res
 /** `--project`, else `TESTSPRITE_PROJECT_ID`, else the project last worked on in this folder. */
 export function resolveProjectId(flag: string | undefined, deps: ContextDeps): string {
   return resolveProject(flag, deps).projectId;
+}
+
+/**
+ * Say (text mode) which project a command took from the folder: the one last
+ * worked on here is easy to mistake for the one just meant. By name when the
+ * caller's lookup gives it; a lookup that fails leaves the id alone.
+ */
+export async function announceRememberedProject(
+  projectId: string,
+  stderr: (line: string) => void,
+  name?: () => Promise<string>,
+): Promise<void> {
+  let projectName: string | undefined;
+  if (name) {
+    try {
+      projectName = await name();
+    } catch (err) {
+      if (err instanceof InterruptError) throw err;
+    }
+  }
+  const id = terminalSafeLine(projectId);
+  stderr(
+    `Project: ${projectName ? `${terminalSafeLine(projectName)} (${id})` : id}, the one last used in this folder; ` +
+      'pass --project for another.',
+  );
+}
+
+export interface SelectProjectDeps extends ContextDeps {
+  /** Text mode names the folder's project on stderr; a JSON caller reads the id from the result. */
+  output: OutputMode;
+  stderr: (line: string) => void;
+  /** The project's name for that line. */
+  name?: (projectId: string) => Promise<string>;
+}
+
+/**
+ * The project a command works on: `--project`, else `TESTSPRITE_PROJECT_ID`,
+ * else the one last worked on in this folder, said so on stderr when it is the
+ * folder's. Every command that takes `--project <id>` chooses this way, except
+ * `ci run`, which runs where no folder has worked on anything, and
+ * `run --project`, which selects a whole-project run rather than a project.
+ */
+export async function selectProject(
+  flag: string | undefined,
+  deps: SelectProjectDeps,
+): Promise<string> {
+  const { projectId, remembered } = resolveProject(flag, deps);
+  if (remembered && deps.output !== 'json') {
+    const { name } = deps;
+    await announceRememberedProject(projectId, deps.stderr, name && (() => name(projectId)));
+  }
+  return projectId;
 }
 
 /** Make a project the one this folder works on, as `project create` does for the project it makes. */
@@ -103,7 +169,7 @@ export function resolveConversationId(
   projectId: string,
   deps: ContextDeps,
 ): string {
-  const id = flag?.trim() || readState(deps.root).conversations?.[projectId];
+  const id = flag?.trim() || readState(rootOf(deps)).conversations?.[projectId];
   if (!id) {
     throw new CLIError(
       'No conversation was started from this folder on this project. Start one with ' +

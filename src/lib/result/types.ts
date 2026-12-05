@@ -57,7 +57,7 @@ export interface ResultRun {
   modified: string | null;
   targetUrl: string | null;
   /** Server-built; null means no link. */
-  dashboardUrl: string | null;
+  portalUrl: string | null;
 }
 
 export interface ResultLine {

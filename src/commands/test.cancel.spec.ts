@@ -259,20 +259,4 @@ describe('run cancel: interrupts', () => {
     await expect(h.cancel(['e1', 'e2'])).rejects.toMatchObject({ exitCode: 130 });
     expect(h.doc().notFound).toEqual(['e1']);
   });
-  it('dry-run uses the native canned cancel envelope offline', async () => {
-    const h = harness(() => {
-      throw new Error('network called');
-    });
-    await runTestCancel(
-      { profile: 'default', debug: false, output: 'json', runIds: ['sample'], dryRun: true },
-      {
-        ...h.deps,
-        fetchImpl: undefined,
-        env: {},
-        credentialsPath: '/tmp/no-credentials-for-cancel-contract',
-      },
-    );
-    expect(h.calls).toHaveLength(0);
-    expect(h.doc().runs[0].results[0]).toHaveProperty('resultId');
-  });
 });

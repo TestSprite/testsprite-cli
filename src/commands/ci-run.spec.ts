@@ -11,7 +11,6 @@ import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCiCommand, runCiRun, type CiRunOptions } from './ci.js';
 import { InterruptError } from '../lib/errors.js';
-import { DRY_RUN_BANNER, resetDryRunBannerForTesting } from '../lib/client-factory.js';
 import { takeTelemetryExtras } from '../lib/telemetry.js';
 import { ShutdownController } from '../lib/interrupt.js';
 import type { RunStatus } from '../lib/runs.types.js';
@@ -134,6 +133,24 @@ function nativeHarness(
         : undefined;
     calls.push({ path, method, body });
     let response: unknown;
+    if (method === 'POST' && /^\/projects\/[^/]+\/runs\/dry-run$/.test(path)) {
+      return new Response(
+        JSON.stringify({
+          projectId: 'project-1',
+          total: 1,
+          tests: [{ testId: 'a', title: 'Checkout', requested: true }],
+          held: [],
+          environment:
+            body?.previewName !== undefined
+              ? { name: body.previewName }
+              : { id: 'env-0', name: 'default' },
+          createsEnvironment: body?.previewName !== undefined,
+          targetUrl: body?.targetUrl ?? 'https://app.example.com',
+          credits: 0.5,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
     if (method === 'POST' && /^\/projects\/[^/]+\/runs$/.test(path)) {
       if (options.batchRefusal) {
         return new Response(
@@ -220,7 +237,7 @@ function nativeHarness(
           name,
           url: 'https://app.example.com',
           isDefault: i === 0,
-          authMode: 'account',
+          signIn: { mode: 'account', username: 'qa@example.com' },
         })),
       };
     } else throw new Error(`Unexpected request: ${method} ${path}`);
@@ -250,6 +267,11 @@ function nativeHarness(
   const deps = {
     env,
     fetchImpl,
+    // The preview is up: its host resolves to a public address and answers 200.
+    targetUrlProbeDeps: {
+      dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+      fetchImpl: (async () => new Response(null, { status: 200 })) as typeof fetch,
+    },
     stdout: (line: string) => stdout.push(line),
     stderr: (line: string) => stderr.push(line),
     sleep: async (ms: number) => {
@@ -279,6 +301,8 @@ function nativeHarness(
 // Shared by the pull-request-context and telemetry suites.
 const SHA = 'a'.repeat(40);
 const PREVIEW = 'https://gym-web-abc123-team.vercel.app';
+/** A public address written as an IP, so the entry-point run resolves no name before its stubbed fetch answers. */
+const PUBLIC_ADDRESS = 'https://93.184.216.34';
 
 /* eslint-disable security/detect-non-literal-fs-filename -- All paths belong to this suite's isolated temporary directory. */
 describe('ci run loopback targets through the CLI entry', () => {
@@ -289,6 +313,8 @@ describe('ci run loopback targets through the CLI entry', () => {
     writeFileSync(output, 'previous=value\n');
     const preload = `
 globalThis.fetch = async (input, init = {}) => {
+  // The preview address is up.
+  if (new URL(String(input)).hostname === '93.184.216.34') return new Response(null, { status: 200 });
   const path = new URL(String(input)).pathname.replace('/api/cli/v1', '');
   const method = init.method ?? 'GET';
   const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
@@ -303,7 +329,7 @@ globalThis.fetch = async (input, init = {}) => {
       blocked: [], held: [], environment: { id: 'env-1', name: body.environment || 'staging' }, targetUrl: body.targetUrl || null
     };
   } else if (method === 'GET' && path === '/results') {
-    response = { run: { runId: 'exec-1', projectId: 'project-1', status: 'finished', cancelled: false, created: '2026-09-18T00:00:00Z', modified: '2026-09-18T00:00:00Z', targetUrl: null, dashboardUrl: null }, results: [] };
+    response = { run: { runId: 'exec-1', projectId: 'project-1', status: 'finished', cancelled: false, created: '2026-09-18T00:00:00Z', modified: '2026-09-18T00:00:00Z', targetUrl: null, portalUrl: null }, results: [] };
   } else if (method === 'GET' && path === '/projects/project-1') {
     response = { id: 'project-1', type: 'frontend' };
   } else if (method === 'GET' && path === '/tests') {
@@ -381,8 +407,11 @@ globalThis.fetch = async (input, init = {}) => {
     expect(result.stderr).not.toMatch(
       /--max-concurrency|--local|opening a tunnel|Would open a tunnel/,
     );
+    // A refused gate still writes its step outputs, as zeros; a preview writes nothing.
     expect(result.outputs).toBe(
-      'previous=value\ntotal=0\npassed=0\nfailed=0\nskipped=0\ntimedOut=0\nblocked=0\nfailedOnly=0\n',
+      args.includes('--dry-run')
+        ? 'previous=value\n'
+        : 'previous=value\ntotal=0\npassed=0\nfailed=0\nskipped=0\ntimedOut=0\nblocked=0\nfailedOnly=0\n',
     );
     expect(
       result.calls.filter(call => call.path !== '/telemetry').every(call => call.method === 'GET'),
@@ -392,8 +421,8 @@ globalThis.fetch = async (input, init = {}) => {
         ciRunOutcome: 'refused_loopback',
       });
     } else {
-      // Refused before any sample is produced, so no dry-run banner.
-      expect(result.stderr).not.toContain('[dry-run] sample response');
+      // A preview is not reported as a run.
+      expect(result.calls.find(call => call.path === '/telemetry')).toBeUndefined();
     }
   });
 
@@ -407,14 +436,7 @@ globalThis.fetch = async (input, init = {}) => {
   });
 
   it('a public override of a loopback environment is dispatched, not refused', () => {
-    const result = run([
-      '--env',
-      'staging',
-      '--target-url',
-      PREVIEW,
-      '--skip-preflight',
-      '--allow-empty',
-    ]);
+    const result = run(['--env', 'staging', '--target-url', PUBLIC_ADDRESS, '--allow-empty']);
     expect(result.status, result.stderr).toBe(0);
     expect(result.stderr).not.toContain('publicly reachable target URL');
     expect(
@@ -422,7 +444,7 @@ globalThis.fetch = async (input, init = {}) => {
     ).toMatchObject([
       {
         path: '/projects/project-1/runs',
-        body: { admission: 'all', targetUrl: PREVIEW },
+        body: { admission: 'all', targetUrl: PUBLIC_ADDRESS },
       },
     ]);
   });
@@ -527,6 +549,10 @@ describe('ci run', () => {
     expect(h.calls.some(c => c.path === '/results')).toBe(true);
     expect(h.summary()).toMatchObject({ total: 1, passed: 1, failed: 0, skipped: 0, timedOut: 0 });
     expect(h.json().summary).toEqual(h.summary());
+    // The server's heal decision is in the launch it answers with, and not in the output.
+    const printed = JSON.stringify(h.json());
+    expect(printed).toContain('"runId":"exec-1"');
+    expect(printed).not.toContain('autoHeal');
     expect(h.outputs()).toBe(
       'previous=value\ntotal=1\npassed=1\nfailed=0\nskipped=0\ntimedOut=0\nblocked=0\nfailedOnly=0\n',
     );
@@ -620,7 +646,7 @@ describe('ci run', () => {
     'skips a held result whose target %s is not the --target-url',
     async target => {
       const h = heldAt(target);
-      await runCiRun({ ...h.opts, targetUrl: PREVIEW, skipPreflight: true }, h.deps);
+      await runCiRun({ ...h.opts, targetUrl: PREVIEW }, h.deps);
       expect(h.dispatches()[0]!.body).toMatchObject({ targetUrl: PREVIEW });
       expect(h.summary()).toMatchObject({ total: 2, passed: 1, skipped: 1 });
       expect(h.stderr.join('\n')).toContain('its run or target does not match');
@@ -631,7 +657,7 @@ describe('ci run', () => {
 
   it('joins a held result whose target is the --target-url', async () => {
     const h = heldAt(PREVIEW);
-    await runCiRun({ ...h.opts, targetUrl: PREVIEW, skipPreflight: true }, h.deps);
+    await runCiRun({ ...h.opts, targetUrl: PREVIEW }, h.deps);
     expect(h.summary()).toMatchObject({ total: 2, passed: 2, skipped: 0 });
     expect(h.stderr.join('\n')).toContain(`Joined run ${held.runId} for result ${held.resultId}.`);
   });
@@ -916,24 +942,31 @@ describe('ci run', () => {
   });
 
   it('dry-run neither dispatches nor writes artifacts, even with JUnit requested', async () => {
-    resetDryRunBannerForTesting();
     const h = nativeHarness();
     const reportFile = join(h.dir, 'junit.xml');
     await runCiRun({ ...h.opts, dryRun: true, report: 'junit', reportFile }, h.deps);
-    // A credentialed dry run may read environment metadata; it never dispatches.
+    // It reads the environments, then asks the server what the run would start.
     expect(h.dispatches()).toEqual([]);
-    // Those reads are live, so the preview itself announces the sample, once.
-    expect(h.stderr.filter(line => line === DRY_RUN_BANNER)).toHaveLength(1);
-    expect(h.calls.every(c => c.method === 'GET')).toBe(true);
-    expect(JSON.parse(h.stdout.join('\n'))).toMatchObject({
+    const writes = h.calls.filter(c => c.method !== 'GET');
+    expect(writes).toEqual([
+      { path: '/projects/project-1/runs/dry-run', method: 'POST', body: { admission: 'all' } },
+    ]);
+    expect(JSON.parse(h.stdout.join('\n'))).toEqual({
       dryRun: true,
-      requests: [
+      projects: [
         {
-          path: '/api/cli/v1/projects/project-1/runs',
-          body: { maxConcurrency: 50, admission: 'all' },
+          projectId: 'project-1',
+          total: 1,
+          tests: [{ testId: 'a', title: 'Checkout', requested: true }],
+          held: [],
+          environment: { id: 'env-0', name: 'default' },
+          createsEnvironment: false,
+          targetUrl: 'https://app.example.com',
+          credits: 0.5,
+          tunnel: false,
         },
       ],
-      thenPoll: '/api/cli/v1/results?run=<run-id>&status=passed,failed,running,blocked,cancelled',
+      credits: 0.5,
     });
     for (const path of [
       reportFile,
@@ -1030,10 +1063,7 @@ describe('ci run — pull request context and single-run admission', () => {
     const deps = githubEnv(h, 'pull_request', {
       pull_request: { number: 42, draft: false, head: { sha: SHA, ref: 'feat/x' } },
     });
-    await runCiRun(
-      { ...h.opts, environment: 'staging', targetUrl: PREVIEW, skipPreflight: true },
-      deps,
-    );
+    await runCiRun({ ...h.opts, environment: 'staging', targetUrl: PREVIEW }, deps);
     expect(h.dispatches()[0]!.body).toEqual({
       maxConcurrency: 50,
       environment: 'staging',
@@ -1057,10 +1087,7 @@ describe('ci run — pull request context and single-run admission', () => {
       pull_request: { number: 42, draft: false, head: { sha: SHA, ref: 'feat/x' } },
     });
     await expect(
-      runCiRun(
-        { ...h.opts, environment: 'staging', targetUrl: PREVIEW, skipPreflight: true },
-        deps,
-      ),
+      runCiRun({ ...h.opts, environment: 'staging', targetUrl: PREVIEW }, deps),
     ).rejects.toMatchObject({
       exitCode: 7,
       message: 'Run exec-1 did not confirm the requested previewName.',
@@ -1071,7 +1098,7 @@ describe('ci run — pull request context and single-run admission', () => {
   it('without --env the run is still stamped with the PR but asks for no preview environment', async () => {
     const h = nativeHarness();
     const deps = githubEnv(h, 'pull_request', { pull_request: { number: 42, head: { sha: SHA } } });
-    await runCiRun({ ...h.opts, targetUrl: PREVIEW, skipPreflight: true }, deps);
+    await runCiRun({ ...h.opts, targetUrl: PREVIEW }, deps);
     const body = h.dispatches()[0]!.body!;
     expect(body.previewName).toBeUndefined();
     expect(body.githubTrigger).toMatchObject({ prNumber: 42 });
@@ -1097,12 +1124,24 @@ describe('ci run — pull request context and single-run admission', () => {
     expect(existsSync(h.deps.env.GITHUB_STEP_SUMMARY)).toBe(false);
   });
 
+  it('--dry-run on a draft pull request says it would skip, and writes no step output', async () => {
+    const h = nativeHarness();
+    const deps = githubEnv(h, 'pull_request', {
+      pull_request: { number: 7, draft: true, head: { sha: SHA } },
+    });
+    await runCiRun({ ...h.opts, dryRun: true, environment: 'staging', targetUrl: PREVIEW }, deps);
+    expect(h.calls.filter(c => c.method !== 'GET')).toEqual([]);
+    expect(h.stderr.some(s => s.startsWith('::notice') && s.includes('draft'))).toBe(true);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- Harness-owned output fixture under this test's mkdtemp directory, not the host GITHUB_OUTPUT.
+    expect(existsSync(h.deps.env.GITHUB_OUTPUT)).toBe(false);
+  });
+
   it('deployment_status: finds the PR by commit with GITHUB_TOKEN; none → notice, nothing to gate', async () => {
     const found = nativeHarness({
       pulls: [{ number: 7, state: 'open', draft: false, head: { sha: SHA, ref: 'feat/y' } }],
     });
     await runCiRun(
-      { ...found.opts, environment: 'staging', targetUrl: PREVIEW, skipPreflight: true },
+      { ...found.opts, environment: 'staging', targetUrl: PREVIEW },
       githubEnv(
         found,
         'deployment_status',
@@ -1241,13 +1280,17 @@ describe('ci run — pull request context and single-run admission', () => {
       }
       return original(input, init);
     });
+    // The real probe, answered by the harness fetch above.
     await expect(
-      runCiRun({ ...h.opts, targetUrl: protectedPreview }, h.deps),
+      runCiRun(
+        { ...h.opts, targetUrl: protectedPreview },
+        { ...h.deps, targetUrlProbeDeps: undefined },
+      ),
     ).rejects.toMatchObject({ exitCode: 5, details: { reason: 'target-protected' } });
     expect(h.dispatches()).toEqual([]);
   });
 
-  it('wires --target-url and --skip-preflight through Commander', async () => {
+  it('wires --target-url through Commander', async () => {
     const h = nativeHarness();
     const program = new Command().addCommand(createCiCommand(h.deps));
     await program.parseAsync([
@@ -1261,7 +1304,6 @@ describe('ci run — pull request context and single-run admission', () => {
       'staging',
       '--target-url',
       PREVIEW,
-      '--skip-preflight',
       '--summary-file',
       h.opts.summaryFile!,
     ]);
@@ -2129,9 +2171,9 @@ describe('ci run telemetry facts', () => {
     expect(takeTelemetryExtras()).toEqual({ ciRunOutcome: 'refused_env' });
 
     const old = nativeHarness({ echo: false });
-    await expect(
-      runCiRun({ ...old.opts, targetUrl: PREVIEW, skipPreflight: true }, old.deps),
-    ).rejects.toMatchObject({ exitCode: 7 });
+    await expect(runCiRun({ ...old.opts, targetUrl: PREVIEW }, old.deps)).rejects.toMatchObject({
+      exitCode: 7,
+    });
     expect(takeTelemetryExtras()).toMatchObject({ ciRunOutcome: 'refused_admission' });
   });
 
@@ -2266,10 +2308,7 @@ describe('ci run — shape C: --wait-for-status and --target-url-template', () =
   it('renders the template from the pull request and dispatches to it, in github-pr-<N>', async () => {
     const h = nativeHarness();
     const deps = githubEnv(h, 'pull_request', pr());
-    await runCiRun(
-      { ...h.opts, environment: 'staging', targetUrlTemplate: TEMPLATE, skipPreflight: true },
-      deps,
-    );
+    await runCiRun({ ...h.opts, environment: 'staging', targetUrlTemplate: TEMPLATE }, deps);
     expect(h.dispatches()[0]!.body).toMatchObject({
       targetUrl: RENDERED,
       previewName: 'github-pr-42',
@@ -2290,7 +2329,6 @@ describe('ci run — shape C: --wait-for-status and --target-url-template', () =
         {
           ...h.opts,
           targetUrlTemplate: 'https://{branch}.preview.example.com',
-          skipPreflight: true,
         },
         deps,
       ),
@@ -2311,7 +2349,6 @@ describe('ci run — shape C: --wait-for-status and --target-url-template', () =
         ...ok.opts,
         environment: 'staging',
         targetUrlTemplate: 'https://{branch-slug}.preview.example.com',
-        skipPreflight: true,
       },
       githubEnv(ok, 'pull_request', {
         pull_request: { number: 42, draft: false, head: { sha: SHA, ref: 'attacker.example/x' } },
@@ -2327,10 +2364,7 @@ describe('ci run — shape C: --wait-for-status and --target-url-template', () =
     // A schedule names no pull request, so {pr} has no value.
     const deps = githubEnv(h, 'schedule', {}, { GITHUB_SHA: SHA, GITHUB_REF_NAME: 'main' });
     await expect(
-      runCiRun(
-        { ...h.opts, targetUrlTemplate: 'https://pr-{pr}.example.com', skipPreflight: true },
-        deps,
-      ),
+      runCiRun({ ...h.opts, targetUrlTemplate: 'https://pr-{pr}.example.com' }, deps),
     ).rejects.toMatchObject({
       exitCode: 5,
       details: { field: 'target-url-template', reason: 'url_unresolved', missing: '{pr}' },
@@ -2343,7 +2377,6 @@ describe('ci run — shape C: --wait-for-status and --target-url-template', () =
       {
         ...ok.opts,
         targetUrlTemplate: 'https://{branch-slug}-{short-sha}.example.com',
-        skipPreflight: true,
       },
       githubEnv(ok, 'schedule', {}, { GITHUB_SHA: SHA, GITHUB_REF_NAME: 'Release/2026' }),
     );
@@ -2386,7 +2419,6 @@ describe('ci run — shape C: --wait-for-status and --target-url-template', () =
         environment: 'staging',
         waitForStatus: 'Vercel',
         targetUrlTemplate: TEMPLATE,
-        skipPreflight: true,
       },
       deps,
     );
@@ -2427,7 +2459,7 @@ describe('ci run — shape C: --wait-for-status and --target-url-template', () =
       ],
     });
     await runCiRun(
-      { ...h.opts, waitForStatus: 'Cloudflare Pages', targetUrl: PREVIEW, skipPreflight: true },
+      { ...h.opts, waitForStatus: 'Cloudflare Pages', targetUrl: PREVIEW },
       githubEnv(h, 'pull_request', pr(), { GITHUB_TOKEN: 'ghs_x' }),
     );
     expect(h.dispatches()).toHaveLength(1);
@@ -2529,9 +2561,13 @@ describe('ci run — shape C: --wait-for-status and --target-url-template', () =
     );
     expect(h.calls.filter(c => c.path.startsWith('github:'))).toEqual([]);
     expect(h.dispatches()).toEqual([]);
+    expect(h.calls.find(c => c.method === 'POST')).toMatchObject({
+      path: '/projects/project-1/runs/dry-run',
+      body: { targetUrl: RENDERED, admission: 'all' },
+    });
     expect(JSON.parse(h.stdout.join('\n'))).toMatchObject({
       dryRun: true,
-      requests: [{ body: { targetUrl: RENDERED } }],
+      projects: [{ targetUrl: RENDERED }],
     });
   });
 
@@ -2554,7 +2590,6 @@ describe('ci run — shape C: --wait-for-status and --target-url-template', () =
       '120',
       '--target-url-template',
       TEMPLATE,
-      '--skip-preflight',
       '--summary-file',
       h.opts.summaryFile!,
     ]);

@@ -627,7 +627,7 @@ describe('TunnelLostError', () => {
     // No launch id, so no `run wait` in the hint.
     expect(err.nextAction).not.toContain('run wait');
     expect(err.message).toContain('selfhost.example:7400');
-    expect(err.message).toMatch(/self-hosted tunnel service/i);
+    expect(err.message).toMatch(/the tunnel service at/i);
     expect(err.message).toMatch(/egress firewall/i);
     expect(err.message).not.toContain('NODE_EXTRA_CA_CERTS');
     expect(err.message).not.toContain('port 443');

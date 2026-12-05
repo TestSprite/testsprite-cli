@@ -16,8 +16,7 @@ interface RunMember extends WaitMemberResult {
   title?: string;
   enqueuedAt?: string;
   createdAt?: string;
-  dashboardUrl?: string;
-  executionUrl?: string;
+  portalUrl?: string;
 }
 
 export type RunResult = Omit<RunMember, 'error'> & {
@@ -50,8 +49,7 @@ export function listResultReceipt(row: CliTestListRunAccepted): RunMember {
     enqueuedAt: row.enqueuedAt,
     status: 'dispatched',
     ...(typeof row.testTitle === 'string' ? { title: row.testTitle } : {}),
-    ...(typeof row.dashboardUrl === 'string' ? { dashboardUrl: row.dashboardUrl } : {}),
-    ...(typeof row.executionUrl === 'string' ? { executionUrl: row.executionUrl } : {}),
+    ...(typeof row.portalUrl === 'string' ? { portalUrl: row.portalUrl } : {}),
   };
 }
 
@@ -97,7 +95,7 @@ export function buildRunOutput(opts: RunOutputOptions) {
   const runs = opts.receipts.map(receipt => {
     const outcome = outcomes.get(receipt.runId);
     const cancel = opts.cancellation?.(receipt.runId);
-    return {
+    const run: Record<string, unknown> & typeof receipt = {
       ...outcome?.run,
       ...receipt,
       ...(outcome?.run ? { status: outcome.run.status, cancelled: outcome.run.cancelled } : {}),
@@ -106,6 +104,10 @@ export function buildRunOutput(opts: RunOutputOptions) {
       ...(outcome?.error ? { error: waitMemberError(outcome.error) } : {}),
       ...(cancel ? { cancel } : {}),
     };
+    // The server decides healing per run and still sends its decision for
+    // older CLIs; it is not part of this CLI's output.
+    delete run.autoHeal;
+    return run;
   });
 
   const receipts = new Map(opts.dispatched?.map(row => [row.resultId, row]));
@@ -233,20 +235,6 @@ export function runListingPath(runId?: string): string {
   return `/api/cli/v1/results?run=${runId === undefined ? '<run-id>' : encodeURIComponent(runId)}&status=${ALL_RESULT_STATUSES.join(',')}`;
 }
 
-export function previewRun(
-  requests: Array<{
-    method: 'GET' | 'POST';
-    path: string;
-    body?: unknown;
-    idempotencyKey?: string;
-  }>,
-  wait: boolean,
-  thenPoll = false,
-) {
-  const { output } = buildRunOutput({ receipts: [], wait });
-  return { ...output, dryRun: true, requests, ...(thenPoll ? { thenPoll: runListingPath() } : {}) };
-}
-
 function renderRunCounts(summary: CiSummary): string {
   return [
     `${summary.passed}/${summary.total} passed`,
@@ -284,7 +272,7 @@ export function renderRunResults(
       header,
       ...members,
       // The run's page in the Portal, on a launch receipt and a waited card alike.
-      ...(run.dashboardUrl ? [`  Dashboard: ${terminalSafeLine(run.dashboardUrl)}`] : []),
+      ...(run.portalUrl ? [`  portalUrl: ${terminalSafeLine(run.portalUrl)}`] : []),
     ];
   });
   lines.push(...(rows.get(undefined) ?? []));

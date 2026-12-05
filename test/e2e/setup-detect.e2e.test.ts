@@ -1,8 +1,9 @@
 /**
  * Local e2e tests for `setup`'s agent detection, through the real built binary.
  *
- * Every case runs under `--dry-run` against a temp project, so no network, no
- * credentials, and no files are written. The point of testing this end to end
+ * Every case runs the real `setup` against a temp project and a temp home,
+ * with the key check answered by a preloaded fetch, so nothing leaves the
+ * machine or touches the user's files. The point of testing this end to end
  * rather than only in units: the wiring that decides which targets to install
  * for spans the flag parser, the detector, and `runInstall`, and the failure
  * mode is a successful-looking run that installs for the wrong agent.
@@ -12,23 +13,22 @@
 
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_SKILLS, pathFor } from '../../src/lib/agent-targets.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '../..');
 const BIN_PATH = join(REPO_ROOT, 'dist', 'index.js');
+const FETCH_FIXTURE = join(REPO_ROOT, 'test', 'helpers', 'setup-fetch.mjs');
 
 beforeAll(() => {
   if (!existsSync(BIN_PATH)) {
     throw new Error('dist/index.js not found — run `npm run test:e2e` which builds first.');
   }
 });
-
-const nativePath = (p: string) => p.split('/').join(sep);
 
 /**
  * A neutral environment. The child inherits this process's env, so an agent
@@ -47,19 +47,23 @@ function neutralEnv(home: string): Record<string, string> {
   };
 }
 
-let currentTmpDir: string | null = null;
+const tmpDirs: string[] = [];
 
 function freshProject(): string {
   const d = mkdtempSync(join(tmpdir(), 'ts-detect-e2e-'));
-  currentTmpDir = d;
+  tmpDirs.push(d);
+  return d;
+}
+
+/** Where the run writes its credentials: never the project, never the real home. */
+function freshHome(): string {
+  const d = mkdtempSync(join(tmpdir(), 'ts-detect-e2e-home-'));
+  tmpDirs.push(d);
   return d;
 }
 
 afterEach(() => {
-  if (currentTmpDir !== null) {
-    rmSync(currentTmpDir, { recursive: true, force: true });
-    currentTmpDir = null;
-  }
+  for (const dir of tmpDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 /** Create a file (and its parents) inside the temp project. */
@@ -80,10 +84,28 @@ interface CliResult {
 function runSetup(project: string, extraArgs: string[] = [], env: Record<string, string> = {}) {
   const result = spawnSync(
     'node',
-    [BIN_PATH, 'setup', '--dry-run', '--dir', project, ...extraArgs],
+    [
+      '--import',
+      pathToFileURL(FETCH_FIXTURE).href,
+      BIN_PATH,
+      'setup',
+      '--api-key',
+      'sk-user-detect-e2e',
+      '--dir',
+      project,
+      ...extraArgs,
+    ],
     {
       encoding: 'utf8',
-      env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', ...neutralEnv(project), ...env },
+      env: {
+        ...process.env,
+        FORCE_COLOR: '0',
+        NO_COLOR: '1',
+        TESTSPRITE_NO_TELEMETRY: '1',
+        TESTSPRITE_NO_UPDATE_NOTIFIER: '1',
+        ...neutralEnv(freshHome()),
+        ...env,
+      },
     },
   );
   return {
@@ -93,10 +115,10 @@ function runSetup(project: string, extraArgs: string[] = [], env: Record<string,
   } satisfies CliResult;
 }
 
-/** The would-write preview line for a target's verify skill. */
-const previews = (r: CliResult, target: Parameters<typeof pathFor>[0]) =>
-  r.stdout.includes(nativePath(pathFor(target, 'testsprite-verify'))) ||
-  r.stderr.includes(nativePath(pathFor(target, 'testsprite-verify')));
+/** Whether the run wrote a target's verify skill into the project. */
+const installed = (project: string, target: Parameters<typeof pathFor>[0]) =>
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- a path inside this test's own mkdtempSync-created temp project.
+  existsSync(join(project, pathFor(target, 'testsprite-verify')));
 
 describe('setup detects the agents a project uses', () => {
   it('installs for codex when AGENTS.md is the only signal', () => {
@@ -108,7 +130,7 @@ describe('setup detects the agents a project uses', () => {
     expect(r.status).toBe(0);
     expect(r.stderr).toContain('detected codex');
     expect(r.stdout).toContain('codex');
-    expect(previews(r, 'claude')).toBe(false);
+    expect(installed(project, 'claude')).toBe(false);
   });
 
   it('installs for every detected agent when a project uses more than one', () => {
@@ -119,9 +141,9 @@ describe('setup detects the agents a project uses', () => {
     const r = runSetup(project);
 
     expect(r.status).toBe(0);
-    expect(previews(r, 'cline')).toBe(true);
-    expect(previews(r, 'kiro')).toBe(true);
-    expect(previews(r, 'claude')).toBe(false);
+    expect(installed(project, 'cline')).toBe(true);
+    expect(installed(project, 'kiro')).toBe(true);
+    expect(installed(project, 'claude')).toBe(false);
   });
 
   it('falls back to claude in an empty project and names the fallback', () => {
@@ -132,7 +154,7 @@ describe('setup detects the agents a project uses', () => {
     expect(r.status).toBe(0);
     expect(r.stderr).toContain('no coding agent detected');
     expect(r.stderr).toContain('--agent');
-    expect(previews(r, 'claude')).toBe(true);
+    expect(installed(project, 'claude')).toBe(true);
   });
 
   it('does not read its own installed skills as a detected agent', () => {
@@ -141,7 +163,8 @@ describe('setup detects the agents a project uses', () => {
     const project = freshProject();
     for (const skill of DEFAULT_SKILLS) write(project, pathFor('claude', skill), '# skill\n');
 
-    const r = runSetup(project);
+    // --force: the seeded files are not this version's, and the install replaces them.
+    const r = runSetup(project, ['--force']);
 
     expect(r.status).toBe(0);
     expect(r.stderr).toContain('no coding agent detected');
@@ -154,7 +177,7 @@ describe('setup detects the agents a project uses', () => {
 
     expect(r.status).toBe(0);
     expect(r.stderr).toContain('detected cursor');
-    expect(previews(r, 'cursor')).toBe(true);
+    expect(installed(project, 'cursor')).toBe(true);
   });
 
   it('honours an explicit --agent over both the environment and the repo', () => {
@@ -164,8 +187,8 @@ describe('setup detects the agents a project uses', () => {
     const r = runSetup(project, ['--agent', 'kiro'], { CLAUDECODE: '1' });
 
     expect(r.status).toBe(0);
-    expect(previews(r, 'kiro')).toBe(true);
-    expect(previews(r, 'cursor')).toBe(false);
+    expect(installed(project, 'kiro')).toBe(true);
+    expect(installed(project, 'cursor')).toBe(false);
     expect(r.stderr).not.toContain('detected');
   });
 });

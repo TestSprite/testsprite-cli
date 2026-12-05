@@ -117,7 +117,7 @@ describe('validatePositionalArgs with throwaway Commander program', () => {
 describe('command validation via parseAsync with real commands', () => {
   function makeCliProgram(cmd: Command) {
     const program = new Command();
-    program.option('--dry-run', 'dry run mode');
+    program.option('--debug', 'debug mode');
     program.hook('preAction', (_thisCmd, actionCmd) => {
       validatePositionalArgs(actionCmd);
     });
@@ -149,11 +149,11 @@ describe('command validation via parseAsync with real commands', () => {
     });
   });
 
-  it('rejects test get with empty test id under --dry-run', async () => {
+  it('rejects test get with empty test id alongside a global flag', async () => {
     const program = makeCliProgram(createTestCommand());
 
     await expect(
-      program.parseAsync(['node', 'testsprite', 'test', 'get', '', '--dry-run']),
+      program.parseAsync(['node', 'testsprite', '--debug', 'test', 'get', '']),
     ).rejects.toMatchObject({
       code: 'VALIDATION_ERROR',
       exitCode: 5,

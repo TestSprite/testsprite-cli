@@ -1,5 +1,5 @@
 <!--
-  User-facing content for `testsprite agent install` (skill: testsprite-onboard).
+  User-facing content for `testsprite skills install` (skill: testsprite-onboard).
   Body only — name + description frontmatter is emitted by the install wrapper.
   The cursor (.mdc), cline (.clinerules), and antigravity (experimental)
   wrappers reuse this body verbatim and swap only the frontmatter/header.
@@ -51,24 +51,24 @@ Use code-derived routes/handlers; do not guess.
 testsprite project create --type frontend --name "<repo name>"   # or --type backend
 ```
 
-Capture the returned `projectId`, then say where the app runs.
+The repository now remembers the project, so the commands below need no `--project`; keep the returned `projectId` for `project update` and `run --project`. Then say where the app runs.
 
 Deployed:
 
 ```bash
-testsprite project env create <projectId> --name default --url <app-url> \
+testsprite project env create --name default --url <app-url> \
   [--username <user> --password-file <path-to-secret>]
 ```
 
 Local frontend (start the app first):
 
 ```bash
-testsprite project env create <projectId> --name local --url http://localhost:<port>
+testsprite project env create --name local --url http://localhost:<port>
 ```
 
 `--url` also takes `http://127.0.0.1:<port>` or `http://[::1]:<port>`, and the app's
-entry path may follow (`--url http://localhost:<port>/app`); `--local <port>` is shorthand
-for `--url http://localhost:<port>`. Dead port: exit 5 (`--skip-preflight` bypasses).
+entry path may follow (`--url http://localhost:<port>/app`). A dead port is saved with
+a warning; a run on it exits 5, so start the app first.
 A backend project can't be local: its environment must point at a publicly deployed API.
 Local runs work on Free and need `run:tunnel` (mint a new key if missing).
 
@@ -78,7 +78,7 @@ environment's username/password. OTP environments are refused before charge (exi
 Backend: configure the API credential once on its environment (ask the user for the value —
 never invent it or reuse a key you happened to see). The agent's tests read it from the
 injected `__AUTH_HEADERS__`; they never hardcode it. A static credential:
-`testsprite project env update <projectId> <env> --auth bearer|basic|apikey --credential-file <f>`
+`testsprite project env update <env> --auth bearer|basic|apikey --credential-file <f>`
 (extra headers: `--header "Name: value"`, secret ones in `--header-file <f>`); a sign-in that
 refreshes the credential: `--auto-auth-file <f>`.
 
@@ -95,7 +95,7 @@ Attach what the agent can't see: an API spec (backend projects need one), a PRD,
 change.
 
 ```bash
-testsprite plan "Seed a first suite: <the 4–8 flows from step 1>" --project <projectId> \
+testsprite plan "Seed a first suite: <the 4–8 flows from step 1>" \
   [--file ./openapi.yaml] [--file ./prd.md] [--diff] --output json
 ```
 
@@ -135,10 +135,10 @@ testsprite run <test-id> --env local                # local frontend
 ```
 
 Do **not** run the whole suite automatically. Frontend runs, including local runs,
-cost 0.5 credit each; check `testsprite usage` before sizing the suite.
+spend credits; check `testsprite usage` before sizing the suite.
 Local runs wait (1200 s each). Put several in ONE `run <id> <id> --env local`
 (one tunnel, 5 at a time; each process holds 1 of 5 tunnel slots). Keep the stderr
-`Run <run-id>` receipt. An owned local timeout cancels by default: start a new run with
+`Run <run-id>` receipt. An owned local timeout requests cancellation; read the outcome, then start a new run with
 `--env local --timeout 1800`, not `run wait`. For a frontend test cancelled before a terminal verdict the server attempts a refund; read the reported `refund`.
 
 ### 5. Report

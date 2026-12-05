@@ -10,7 +10,7 @@ export interface TargetSpec {
   /**
    * Repo-relative landing path for the CANONICAL skill (`testsprite-verify`),
    * POSIX separators. Kept for back-compat: `skill-nudge.ts` reads this to detect
-   * a verify install, and `agent list`/tests reference it. For any skill, derive
+   * a verify install, and `skills list`/tests reference it. For any skill, derive
    * the real path via {@link pathFor} — this field is `pathFor(target, SKILL_NAME)`.
    */
   path: string;
@@ -72,7 +72,7 @@ export interface SkillSpec {
  * (not in a `*.codex.md` asset) because it is one line; see {@link CodexContribution}.
  */
 export const ONBOARD_CODEX_LINE =
-  '**First-time setup:** if this repo has no TestSprite tests yet, seed a *broad* first suite across its main user flows — not just one test — each with a concrete, observable assertion, before reporting setup as done. Ask the project\'s agent with `testsprite plan --project <id> "<the main user flows>"`, review what it proposes, then `testsprite apply`.';
+  '**First-time setup:** if this repo has no TestSprite tests yet, seed a *broad* first suite across its main user flows — not just one test — each with a concrete, observable assertion, before reporting setup as done. Ask the project\'s agent with `testsprite plan "<the main user flows>"`, review what it proposes, then `testsprite apply`.';
 
 /**
  * `testsprite-ci` codex contribution — one always-on line; the full onboarding
@@ -84,7 +84,7 @@ export const CI_CODEX_LINE =
 /**
  * The skill registry. Each entry owns its name, description (drift-guarded by a
  * byte-identity unit test against a template doc), own-file body asset, and codex
- * contribution. `agent install` / `setup` install {@link DEFAULT_SKILLS}; the
+ * contribution. `skills install` / `setup` install {@link DEFAULT_SKILLS}; the
  * codex target aggregates every installed skill's codex contribution into ONE
  * AGENTS.md section.
  */
@@ -113,7 +113,7 @@ export const SKILLS: Record<string, SkillSpec> = {
 };
 
 /**
- * Skills installed by `setup` and by `agent install` when no `--skill` subset is
+ * Skills installed by `setup` and by `skills install` when no `--skill` subset is
  * given. Order is significant for the codex aggregate (verify first, then the
  * onboard and ci lines as short addenda).
  */
@@ -325,7 +325,11 @@ export const TARGETS: Record<AgentTarget, TargetSpec> = {
   },
 };
 
-/** Sentinel pair that bounds our managed section in AGENTS.md. */
+/**
+ * Sentinel pair that bounds our managed section in AGENTS.md. The begin line
+ * keeps the command's old spelling (`agent install`): it is matched byte for
+ * byte against sections already written into users' files.
+ */
 export const MANAGED_SECTION_BEGIN =
   '<!-- BEGIN TESTSPRITE AGENT SECTION (testsprite agent install codex) -->';
 export const MANAGED_SECTION_END = '<!-- END TESTSPRITE AGENT SECTION -->';
@@ -374,7 +378,7 @@ export function bodyHash12(canonicalBody: string): string {
 /**
  * Build the provenance marker line for a skill (or a
  * {@link MARKER_SKILL_SEPARATOR}-joined skill set) and its canonical body.
- * `agent status` compares this fingerprint against the bodies the running CLI
+ * `skills status` compares this fingerprint against the bodies the running CLI
  * ships to detect silently stale installs.
  */
 export function buildSkillMarker(skillName: string, canonicalBody: string): string {
@@ -541,7 +545,7 @@ function injectMarkerLine(wrapped: string, markerLine: string): string {
 
 /**
  * Exact own-file bytes for a skill on a target, carrying the GIVEN marker line.
- * `agent status` uses this to re-render the current canonical body with a
+ * `skills status` uses this to re-render the current canonical body with a
  * file's own (possibly older-versioned) marker: when only the marker's version
  * string lags but the body is unchanged, the artifact still compares pristine.
  */
@@ -592,7 +596,7 @@ export function renderLegacyOwnFileWithMarker(
  * True when `content` is exactly what v0.15.0 wrote for this (target, skill):
  * the marker's hash still matches the canonical body, but the bytes only match
  * the legacy unquoted render. Such files are stale installs, not user edits, so
- * a plain `agent install` may repair them without `--force`.
+ * a plain `skills install` may repair them without `--force`.
  */
 export function isLegacyOwnFileRender(
   target: AgentTarget,
@@ -613,7 +617,7 @@ export function isLegacyOwnFileRender(
  *
  * - own-file targets: `body` defaults to the skill's own-file asset, wrapped in
  *   the target's frontmatter/header, and carrying a provenance marker line so
- *   `agent status` can tell fresh, stale, and hand-edited installs apart.
+ *   `skills status` can tell fresh, stale, and hand-edited installs apart.
  * - codex (managed-section): returns the skill's codex contribution unwrapped
  *   and marker-free (plain Markdown, no frontmatter). The real install does NOT
  *   call this for codex: it aggregates all skills via

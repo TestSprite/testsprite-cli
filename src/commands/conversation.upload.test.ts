@@ -76,7 +76,6 @@ describe('testsprite plan --file against storage that never answers', () => {
       .option('--output <mode>', '', 'text')
       .option('--profile <name>')
       .option('--endpoint-url <url>')
-      .option('--dry-run')
       .option('--debug')
       .option('--verbose')
       .option('--request-timeout <seconds>');

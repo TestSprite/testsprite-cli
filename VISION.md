@@ -27,7 +27,7 @@ It is designed to be:
 
 - Commands, flags, output formats, and ergonomics of the CLI itself.
 - Authentication and local credential/profile handling.
-- Integration with coding agents (e.g. the `agent install` skills).
+- Integration with coding agents (e.g. the skills `skills install` writes).
 - Reliability of client behavior: retries, timeouts, polling, idempotency,
   pagination, exit-code mapping.
 - Documentation, examples, and the contributor/onboarding experience.

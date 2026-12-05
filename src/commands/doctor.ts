@@ -157,13 +157,7 @@ export async function runDoctor(opts: CommonOptions, deps: DoctorDeps = {}): Pro
     gitChecks[0],
     { name: 'Profile', status: 'ok', detail: config.profile },
     endpointCheck,
-    checkCredentials(
-      hasKey,
-      config.profile,
-      opts.dryRun ?? false,
-      credentialsReadError,
-      hasCompleteOverrides,
-    ),
+    checkCredentials(hasKey, config.profile, credentialsReadError, hasCompleteOverrides),
     connectivity.check,
   ];
 
@@ -248,7 +242,6 @@ function checkEndpoint(apiUrl: string): DoctorCheck {
 function checkCredentials(
   hasKey: boolean,
   profile: string,
-  dryRun: boolean,
   readError?: string,
   hasCompleteOverrides = false,
 ): DoctorCheck {
@@ -270,13 +263,10 @@ function checkCredentials(
       detail: `API key configured (profile "${profile}")`,
     };
   }
-  // Under --dry-run no key is expected, so a missing key is not a failure.
   return {
     name: 'Credentials',
-    status: dryRun ? 'warn' : 'fail',
-    detail: dryRun
-      ? 'no API key (not needed under --dry-run)'
-      : 'no API key found; run `testsprite setup` (or set TESTSPRITE_API_KEY)',
+    status: 'fail',
+    detail: 'no API key found; run `testsprite setup` (or set TESTSPRITE_API_KEY)',
   };
 }
 
@@ -322,7 +312,7 @@ async function checkSkill(cwd: string, deps: DoctorDeps): Promise<DoctorCheck> {
     };
   }
   // A skill an earlier CLI wrote names the commands of that release; the
-  // same check `agent status` makes. Best-effort: a read that fails says
+  // same check `skills status` makes. Best-effort: a read that fails says
   // nothing more than "installed".
   const stale = await skillStates(cwd, readOnlySkillFs)
     .then(rows => rows.filter(row => row.skill === 'testsprite-verify' && row.state === 'stale'))
@@ -333,7 +323,7 @@ async function checkSkill(cwd: string, deps: DoctorDeps): Promise<DoctorCheck> {
       status: 'warn',
       detail:
         'installed, but written by an earlier CLI and naming its commands; re-install it with ' +
-        stale.map(row => `\`testsprite agent install ${row.target} --force\``).join(', '),
+        stale.map(row => `\`testsprite skills install ${row.target} --force\``).join(', '),
     };
   }
   return { name: 'Verify skill', status: 'ok', detail: 'installed in this project' };
@@ -393,7 +383,6 @@ async function checkConnectivity(
   org?: CliOrgBinding;
 }> {
   const name = 'Connectivity';
-  if (opts.dryRun) return { check: { name, status: 'warn', detail: 'skipped under --dry-run' } };
   if (!ctx.hasKey)
     return { check: { name, status: 'warn', detail: 'skipped; no API key to test with' } };
   if (!ctx.endpointOk)
@@ -458,7 +447,6 @@ async function checkLocalTunnel(
   ctx: { hasKey: boolean; endpointOk: boolean; config: Config },
 ): Promise<DoctorCheck> {
   const name = 'Local tunnel';
-  if (opts.dryRun) return { name, status: 'warn', detail: 'skipped under --dry-run' };
   if (!ctx.hasKey) return { name, status: 'warn', detail: 'skipped; no API key to test with' };
   if (!ctx.endpointOk) return { name, status: 'warn', detail: 'skipped; endpoint URL is invalid' };
 
@@ -601,7 +589,6 @@ function resolveCommonOptions(command: Command, env?: NodeJS.ProcessEnv): Common
     endpointUrl: globals.endpointUrl,
     debug: globals.debug ?? false,
     verbose: globals.verbose ?? false,
-    dryRun: globals.dryRun ?? false,
     requestTimeoutMs: parseRequestTimeoutFlag(globals.requestTimeout),
   };
 }

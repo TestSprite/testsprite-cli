@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { writeProfile } from '../lib/credentials.js';
 import type { UsageDeps, UsageResponse } from './usage.js';
-import { DRY_RUN_USAGE_SAMPLE, createUsageCommand, runUsage } from './usage.js';
+import { createUsageCommand, runUsage } from './usage.js';
 
 interface CapturedOutput {
   stdout: string[];
@@ -77,37 +77,6 @@ let credentialsPath: string;
 
 beforeEach(() => {
   credentialsPath = join(mkdtempSync(join(tmpdir(), 'testsprite-usage-')), 'credentials');
-});
-
-describe('runUsage — dry-run', () => {
-  it('emits the dry-run banner + note that these are sample values', async () => {
-    const { capture, deps } = makeCapture();
-    const result = await runUsage(
-      { profile: 'default', output: 'text', debug: false, dryRun: true },
-      deps,
-    );
-    const stderr = capture.stderr.join('\n');
-    // Banner must be present.
-    expect(stderr).toContain('dry-run');
-    // Must note that these are canned sample values, not a real balance.
-    expect(stderr).toContain('sample');
-    // Must return the canned sample.
-    expect(result).toEqual(DRY_RUN_USAGE_SAMPLE);
-  });
-
-  it('dry-run sample carries an org wallet and renders it', async () => {
-    expect(DRY_RUN_USAGE_SAMPLE.activeOrg?.remaining).toBeGreaterThan(0);
-    const { capture, deps } = makeCapture();
-    await runUsage({ profile: 'default', output: 'text', debug: false, dryRun: true }, deps);
-    expect(capture.stdout.join('\n')).toContain('--- organization ---');
-  });
-
-  it('dry-run JSON output contains the sample wallet', async () => {
-    const { capture, deps } = makeCapture();
-    await runUsage({ profile: 'default', output: 'json', debug: false, dryRun: true }, deps);
-    const parsed = JSON.parse(capture.stdout.join('')) as UsageResponse;
-    expect(parsed.activeOrg).toEqual(DRY_RUN_USAGE_SAMPLE.activeOrg);
-  });
 });
 
 describe('runUsage — real path without a wallet', () => {

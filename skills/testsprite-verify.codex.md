@@ -12,20 +12,21 @@ testsprite auth status
 
 If missing, advise CLI install or `testsprite setup`. Find the project via
 `$TESTSPRITE_PROJECT_ID`, `.testsprite/config.json`, then `testsprite project list
---output json`; ask if several match.
+--output json`; ask if several match. Without `--project` a command uses the
+variable, else the repo's last project, and prints `Project: <name> (<id>)`.
 
 For a local app without a project:
 
 ```bash
 testsprite project create --type frontend --name "<repo name>"
-testsprite project env create <projectId> --name local --url http://localhost:<port>
-testsprite plan "<what you built>" --diff --project <projectId>
+testsprite project env create --name local --url http://localhost:<port>
+testsprite plan "<what you built>" --diff
 testsprite apply
 testsprite run --project <projectId> --env local --output json
 ```
 
 Portal runs of a local environment are blocked free until a public environment is
-the default: `project env create <id> --name staging --url https://… --set-default`.
+the default: `project env create --name staging --url https://… --set-default`.
 For a deployed app, `project env create … --url` is the only environment needed.
 
 ## 2. Run against the change
@@ -40,14 +41,14 @@ that is itself wrong: `testsprite plan "the <name> test should …"`, then apply
 Exit 13: the agent isn't enabled; say so and stop.
 
 ```bash
-testsprite plan "<what you built + the user's rules>" --diff --project <id>
+testsprite plan "<what you built + the user's rules>" --diff
 testsprite apply   # or --exclude <ref>; or reject "<what to change>"
-testsprite project env create <id> --name staging --url https://staging.example.com
+testsprite project env create --name staging --url https://staging.example.com
 # Project suite
 testsprite run --project <id> --env staging --wait --output json
 # One test
 testsprite run <test-id> --env staging --wait --timeout 600 --output json
-# Several tests, one batch (FE: 0.5 credit each)
+# Several tests, one batch
 testsprite run <test-id> <test-id> --env staging --wait --output json
 # Saved list or positional subset
 testsprite run --testlist <listId> --wait
@@ -57,25 +58,23 @@ testsprite run <test-id> --testlist <listId> --wait
 - Supported backends grant existing keys `run:tunnel`; a narrowed key without it
   exits 3. Free-plan local runs work. BE cannot run through a tunnel.
 - A tunnel run implies `--wait` (shared 1200 s deadline; public: 600). A dead port exits 5 before charge;
-  `--skip-preflight` skips the probe. Environment `--url` rejects private (non-loopback) hosts;
+  start the app first. Environment `--url` rejects private (non-loopback) hosts;
   the app's entry path may follow the port. `--env` keeps its sign-in settings.
 - Run local ids together in one `run`; `run --project <id> --env local` skips BE tests. One run per project, one tunnel, 5 tests at once per execution by default
   (`--max-concurrency` 1–15, a server dispatch cap only). Each distinct run is waited on independently. Five live bindings per user; `tunnel_binding_limit`
   exits 11 without retry. Use `tunnel list` then `tunnel stop <id>` or `--all --confirm`.
-- Keep each run's `Run <id>` line and its stdout `Dashboard:` link (a no-wait `--testlist` launch has none until `run wait`). All waits return `runs[].runId`,
+- Keep each run's `Run <id>` line and its stdout `portalUrl:` link (a no-wait `--testlist` launch has none until `run wait`). All waits return `runs[].runId`,
   `results[].resultId` and counts in `summary`. Only an incomplete timeout or
   interruption adds `partial: true`.
 - An **owned** local timeout, Ctrl-C, or poll failure requests cancellation and
   closes the tunnel. Before a terminal FE verdict, the backend attempts a refund;
   check `refund.status`: cancellation does not guarantee a refund.
-  `--no-cancel-on-interrupt` detaches, but the owned tunnel still closes.
 - After an owned timeout, start a **new** `run <test-id> --env <name>
 --timeout 1800`. `run wait` cannot reopen the tunnel;
   ordinary/adopted waits can resume with `run wait <run-id>` if reachable.
 - Keep `tunnel start` alive; borrow with `--env <name> --tunnel-client <uuid>`.
   Adopted runs normally detach without cancellation or closing the owner's tunnel.
-  If the owner has disappeared during a run, cancellation is requested by default;
-  `--no-cancel-on-interrupt` skips it. A second connection with the same credential
+  If the owner has disappeared during a run, cancellation is requested. A second connection with the same credential
   takes over; the first exits **10**.
 - Saved loopback frontend environments open a tunnel automatically, including
   list mappings. Lists use pinned environments; no target/env overrides.
@@ -105,9 +104,9 @@ Exits: 0 passed; 1 failed/blocked/cancelled; 3 auth/scope; 4 not found;
 5 validation; 6 conflict/precondition; 7 timeout/unsupported; 10 unavailable;
 11 rate limited; 12 insufficient credits.
 
-## Dry-run and setup
+## Preview and setup
 
-`--dry-run` works without credentials:
+`--dry-run` shows what a run would start and its credits; it starts nothing:
 
 ```bash
 testsprite run <test-id> --dry-run --output json

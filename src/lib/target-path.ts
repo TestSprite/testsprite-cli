@@ -9,7 +9,7 @@ export interface TargetPathFs {
  * Inspect existing components before creating a target. Symlinks are refused
  * unless the caller supplies a policy that validates their destination.
  * Returns null at the first missing component. A race between inspection and
- * writing remains, as with the agent installer's original path guard.
+ * writing remains, as with the skills installer's original path guard.
  */
 export async function inspectTargetPath(
   agentFs: TargetPathFs,

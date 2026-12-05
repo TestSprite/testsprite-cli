@@ -1,8 +1,8 @@
-import { randomUUID } from 'node:crypto';
 import type { FetchImpl, HttpClient } from '../http.js';
 import { ApiError, InterruptError, RequestTimeoutError } from '../errors.js';
 import { globalShutdown, type ShutdownHandle } from '../interrupt.js';
 import { assertSafePresignedUploadUrl } from '../presigned-url.js';
+import { environmentsWithSignIn } from '../environment-sign-in.js';
 import type { ApplyResult, Brief, Conversation, ConversationSummary } from './types.js';
 import type { PlanEnvironment } from './environment.js';
 
@@ -11,7 +11,6 @@ export const MAX_WAIT_SECONDS = 25;
 
 const base = (projectId: string) => `/projects/${encodeURIComponent(projectId)}/conversations`;
 const one = (projectId: string, id: string) => `${base(projectId)}/${encodeURIComponent(id)}`;
-const idempotent = () => ({ 'idempotency-key': randomUUID() });
 
 export interface ConversationApi {
   /** The project's name, for saying which project a command took from the folder. */
@@ -20,7 +19,7 @@ export interface ConversationApi {
   start(
     projectId: string,
     options: { model?: string; title?: string },
-  ): Promise<{ id: string; url: string; model: string }>;
+  ): Promise<{ id: string; portalUrl: string; model: string }>;
   list(projectId: string, limit?: number): Promise<ConversationSummary[]>;
   get(
     projectId: string,
@@ -87,10 +86,10 @@ export function conversationApi(
       client.get<{ name: string }>(`/projects/${encodeURIComponent(projectId)}`),
 
     environments: async projectId =>
-      (
+      environmentsWithSignIn(
         await client.get<{ environments: PlanEnvironment[] }>(
           `/projects/${encodeURIComponent(projectId)}/env`,
-        )
+        ),
       ).environments,
 
     start: (projectId, { model, title }) =>
@@ -99,7 +98,6 @@ export function conversationApi(
           ...(model ? { model } : {}),
           ...(title ? { title } : {}),
         },
-        headers: idempotent(),
       }),
 
     list: async (projectId, limit = 20) =>
@@ -133,7 +131,6 @@ export function conversationApi(
     async send(projectId, id, message) {
       await client.post(`${one(projectId, id)}/messages`, {
         body: message,
-        headers: idempotent(),
         retryOnConflict: false,
       });
     },
@@ -141,14 +138,12 @@ export function conversationApi(
     apply: (projectId, id, choice) =>
       client.post(`${one(projectId, id)}/apply`, {
         body: choice,
-        headers: idempotent(),
         retryOnConflict: false,
       }),
 
     reject: (projectId, id, card, reason) =>
       client.post(`${one(projectId, id)}/reject`, {
         body: { card, ...(reason ? { reason } : {}) },
-        headers: idempotent(),
         retryOnConflict: false,
       }),
 

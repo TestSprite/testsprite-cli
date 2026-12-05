@@ -181,7 +181,7 @@ describe('maybeEmitSkillNudge', () => {
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain('[warn]');
     expect(lines[0]).toContain('testsprite setup');
-    expect(lines[0]).toContain('agent install');
+    expect(lines[0]).toContain('skills install');
     expect(lines[0]).toContain(SKILL_NUDGE_OPT_OUT_ENV);
   });
 

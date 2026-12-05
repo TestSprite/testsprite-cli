@@ -121,7 +121,6 @@ const base = {
   endpointUrl: undefined,
   debug: false,
   verbose: false,
-  dryRun: false,
   requestTimeoutMs: undefined,
 };
 
@@ -151,7 +150,7 @@ function envsBody(
       name,
       url: `https://${name}.example.com`,
       isDefault: name === defaultName,
-      authMode: 'account',
+      signIn: { mode: 'account', username: 'qa@example.com' as string | null },
     })),
   };
 }
@@ -412,15 +411,11 @@ describe('renderCiInitText', () => {
     ...over,
   });
 
-  it('renders a distinct first line for each of the three wrote states', () => {
+  it('renders a distinct first line for a written and an unchanged file', () => {
     expect(renderCiInitText(s({ status: 'written', wrote: true }))).toContain('Wrote .github');
-    expect(renderCiInitText(s({ status: 'preview', wrote: false }))).toContain(
-      'Would write .github',
+    expect(renderCiInitText(s({ status: 'unchanged', wrote: false }))).toContain(
+      'already up to date',
     );
-    // The no-op case must NOT read as a dry-run preview.
-    const unchanged = renderCiInitText(s({ status: 'unchanged', wrote: false }));
-    expect(unchanged).toContain('already up to date');
-    expect(unchanged).not.toContain('Would write');
   });
 
   it('names the environment and leads the next steps with the placeholder', () => {
@@ -490,7 +485,7 @@ describe('runCiInit', () => {
   it('warns (never blocks) when the environment signs in with a recorded SSO session', async () => {
     const io = collect();
     const envs = envsBody(['default', 'sso']);
-    envs.environments[1]!.authMode = 'manual';
+    envs.environments[1]!.signIn = { mode: 'manual', username: null };
     await runCiInit(
       opts({ project: 'p', env: 'sso' }),
       deps({ ...io, fetchImpl: initFetch({ envs }) }),
@@ -500,6 +495,19 @@ describe('runCiInit', () => {
     const quiet = collect();
     await runCiInit(opts({ project: 'p' }), deps({ ...quiet }));
     expect(quiet.err.join('\n')).not.toContain('recorded SSO session');
+  });
+
+  it('warns the same way when an older server sends the mode as authMode', async () => {
+    const io = collect();
+    const envs = envsBody(['default', 'sso']);
+    const legacy = envs.environments[1]! as unknown as Record<string, unknown>;
+    delete legacy.signIn;
+    legacy.authMode = 'manual';
+    await runCiInit(
+      opts({ project: 'p', env: 'sso' }),
+      deps({ ...io, fetchImpl: initFetch({ envs }) }),
+    );
+    expect(io.err.join('\n')).toContain('environment "sso" signs in with a recorded SSO session');
   });
 
   it('a blank --env is a typo, not a request for the default', async () => {
@@ -669,28 +677,6 @@ describe('runCiInit', () => {
     });
   });
 
-  it('--dry-run makes no writes and no network calls, previews to stderr, still emits the summary', async () => {
-    const io = collect();
-    const fs = makeFakeFs();
-    const fetchImpl = vi.fn(initFetch());
-    await runCiInit(opts({ dryRun: true }), deps({ fs, fetchImpl, ...io }));
-    expect(fs.files.size).toBe(0);
-    expect(fetchImpl).not.toHaveBeenCalled();
-    expect(io.err.join('\n')).toContain('[dry-run]');
-    expect(io.json()).toMatchObject({
-      wrote: false,
-      status: 'preview',
-      projectId: '<your-project-id>',
-      environment: '<your-env-name>',
-    });
-  });
-
-  it('--dry-run keeps an explicit --env as given', async () => {
-    const io = collect();
-    await runCiInit(opts({ dryRun: true, env: 'staging' }), deps({ ...io }));
-    expect(io.json()).toMatchObject({ environment: 'staging' });
-  });
-
   it('--set-secret shells out to gh with the key on STDIN (never argv) in cwd', async () => {
     const io = collect();
     const spawn = vi.fn(noopSpawn);
@@ -768,7 +754,7 @@ describe('runCiInit', () => {
 describe('createCiCommand', () => {
   function program(io: ReturnType<typeof collect>, fetchImpl: typeof globalThis.fetch) {
     const p = new Command();
-    p.option('--output <mode>', 'output mode', 'text').option('--dry-run', 'preview only');
+    p.option('--output <mode>', 'output mode', 'text');
     p.addCommand(
       createCiCommand({
         fs: makeFakeFs(),
@@ -783,12 +769,19 @@ describe('createCiCommand', () => {
     return p;
   }
 
-  it('threads --project, --env and --timeout through the builder (dry-run, no network)', async () => {
+  it('threads --project, --env and --timeout through the builder', async () => {
     const io = collect();
-    const fetchImpl = vi.fn(initFetch());
+    const fetchImpl = vi.fn(
+      initFetch({
+        envs: {
+          environments: [
+            { name: 'qa', isDefault: true, signIn: { mode: 'public', username: null } },
+          ],
+        },
+      }),
+    );
     await program(io, fetchImpl).parseAsync(
       [
-        '--dry-run',
         '--output',
         'json',
         'ci',
@@ -803,10 +796,9 @@ describe('createCiCommand', () => {
       ],
       { from: 'user' },
     );
-    expect(fetchImpl).not.toHaveBeenCalled();
     expect(io.json()).toMatchObject({
       platform: 'github',
-      wrote: false,
+      wrote: true,
       projectId: 'p',
       environment: 'qa',
       timeoutSeconds: 90,
@@ -816,7 +808,7 @@ describe('createCiCommand', () => {
   it('leaves timeoutSeconds null when --timeout is not given', async () => {
     const io = collect();
     await program(io, initFetch()).parseAsync(
-      ['--dry-run', '--output', 'json', 'ci', 'init', 'github', '--project', 'p'],
+      ['--output', 'json', 'ci', 'init', 'github', '--project', 'p'],
       { from: 'user' },
     );
     expect(io.json()).toMatchObject({ timeoutSeconds: null });
@@ -913,15 +905,6 @@ describe('ci init telemetry facts', () => {
       force: false,
       workflowExisted: true,
       projectResolved: 'flag',
-    });
-  });
-
-  it('--dry-run probes nothing, so workflowExisted is omitted', async () => {
-    await runCiInit(opts({ dryRun: true }), deps());
-    expect(takeTelemetryExtras()).toEqual({
-      platform: 'github',
-      force: false,
-      projectResolved: 'auto',
     });
   });
 

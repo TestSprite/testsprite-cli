@@ -24,14 +24,14 @@ public URL once, then select it with `--env <name>` on runs. Running earlier
 verifies the previous build, not your change.
 
 For a change that is only running locally, don't wait for a deployment: save the
-app on this machine as an environment (`testsprite project env create <projectId> --name local --url http://localhost:<port>`)
+app on this machine as an environment (`testsprite project env create --name local --url http://localhost:<port>`)
 and run on it with `testsprite run <test-id> --env local`. The run tunnels this
 machine's own loopback address (`localhost` / `127.0.0.1` / `::1` — not a LAN
 or RFC1918 address, and not a general local-network escape hatch) to the test
 runner. It is for frontend tests only (a backend test reaches its API over HTTP from
 the runner, so run it normally against a deployed environment). Existing API keys work for local runs; no replacement key is
 needed. The environment's sign-in settings apply to the local app. Check the name with
-`testsprite project env list <projectId>`.
+`testsprite project env list`.
 
 If the user explicitly named a tool (the CLI or the MCP), honor that choice
 regardless of which one the change's reachability would otherwise suggest.
@@ -94,13 +94,19 @@ In priority order:
 4. Still ambiguous → list the candidates and ask the user which to use (one short
    question; picking the wrong project wastes a run).
 
+The commands below name no project: without `--project`, the CLI takes
+`$TESTSPRITE_PROJECT_ID`, else the project this repository last worked on
+(`project create` and `plan` remember it), and prints
+`Project: <name> (<id>), the one last used in this folder` on stderr. Check that
+line against the project found above; pass `--project <id>` when it differs.
+
 If no project exists for an app running only locally, bootstrap a frontend project,
 ask the agent for tests, and run the ids `apply` saved:
 
 ```bash
 testsprite project create --type frontend --name "<repo name>"
-testsprite project env create <projectId> --name local --url http://localhost:<port>
-testsprite plan "<what you built>" --diff --project <projectId> --output json
+testsprite project env create --name local --url http://localhost:<port>
+testsprite plan "<what you built>" --diff --output json
 testsprite apply --output json
 testsprite run <id> <id> --env local --output json
 ```
@@ -109,8 +115,7 @@ Keep the app listening: a run on the `local` environment opens a tunnel from thi
 machine, and the agent explores the app through one too — when it asks for a
 tunnel, run `testsprite tunnel start` in another terminal and
 `testsprite reply "The tunnel is running."`.
-The port probe fails with exit 5 if nothing listens (`--skip-preflight`
-bypasses it).
+The port probe fails with exit 5 if nothing listens; start the app first.
 The Portal shows local environments without a Run action. Create a public
 environment for deployed apps and select it with `--env <name>`.
 
@@ -124,7 +129,7 @@ test already covers; (c) is for a test that is itself wrong.
 ### (a) An existing test covers the change
 
 ```bash
-testsprite test list --project <projectId> --output json   # the cases, as they are written
+testsprite test list --output json   # the cases, as they are written
 ```
 
 Heuristic: a change to `src/components/CheckoutForm.tsx` is more likely covered
@@ -141,7 +146,7 @@ yourself, so they don't share your blind spots.
 
 ```bash
 testsprite plan "<what you built, and the rules the user gave for it>" --diff \
-  [--file <prd-ticket-or-api-spec>] --project <projectId> --output json
+  [--file <prd-ticket-or-api-spec>] --output json
 # "state": "proposed" → show the user the plan, then:
 testsprite apply                      # or: apply --exclude <ref>; reject "<what to change>"
 # "proposal.kind": "question" → show the user its questions and options, then answer by letter:
@@ -183,10 +188,10 @@ the project's environment** (ask the user for the value — never invent or reus
 you happened to see):
 
 - **Bearer / API key / basic (static):**
-  `testsprite project env update <projectId> <env> --auth bearer|basic|apikey --credential-file <path>`
+  `testsprite project env update <env> --auth bearer|basic|apikey --credential-file <path>`
   (extra headers: `--header "Name: value"`, secret ones in `--header-file <path>`)
 - **Auto-refreshing login (recurring token):**
-  `testsprite project env update <projectId> <env> --auto-auth-file <path>` (format: `project env update --help`)
+  `testsprite project env update <env> --auto-auth-file <path>` (format: `project env update --help`)
 
 ### (c) A test that is wrong
 
@@ -194,7 +199,7 @@ You don't edit tests. If a test fails because the test itself is wrong (stale
 steps, a wrong expectation), tell the agent and apply its fix:
 
 ```bash
-testsprite plan "the <test name> test should <correct behavior>: <why>" --project <projectId>
+testsprite plan "the <test name> test should <correct behavior>: <why>"
 testsprite apply
 ```
 
@@ -215,11 +220,11 @@ set the tool's wall-clock timeout longer than the CLI wait budget, including
 time for setup and cleanup. A tool timeout can terminate the CLI. After an
 ordinary cloud run detaches, resume with `testsprite run wait <run-id>`.
 Terminating the process that owns a local tunnel closes it and requests
-cancellation by default.
+cancellation.
 
 ```bash
 # One-time setup for a deployed target
-testsprite project env create <projectId> --name staging --url https://staging.example.com
+testsprite project env create --name staging --url https://staging.example.com
 
 # Run the project suite and wait
 testsprite run --project <projectId> --env staging --wait --timeout 600 --output json
@@ -273,20 +278,18 @@ Key behaviors:
   result (`resultId`). A project or named launch prints `Run <run-id>` on **stderr** at
   once, and so does a saved list (`--testlist`) under `--wait`; the card on stdout lists
   each run (`Run <run-id>`) with its results and, when the server supplies one, a
-  `Dashboard: <url>` line (that run's page in the Portal).
+  `portalUrl: <url>` line (that run's page in the Portal).
   Parse `runs[].runId`, `results[].resultId` and the outcome counts in `summary` for
   any selection or resumed wait. `partial: true` marks an incomplete timeout or
   interruption. A completed failure can be inspected immediately with `result get`.
-- An **owned** local run requests cancellation by default when waiting stops (timeout,
+- An **owned** local run requests cancellation when waiting stops (timeout,
   Ctrl-C, or a polling failure), then its tunnel closes. Read the reported
   cancellation outcome. For a frontend run cancelled before a terminal verdict,
   the backend attempts a refund. Inspect `refund.status`; cancellation does not
   guarantee a refund.
-  `--no-cancel-on-interrupt` detaches instead, but the owned tunnel still closes.
   An adopted run normally detaches without cancellation and never closes the
   owner's tunnel. If the CLI confirms the owner has disappeared while the run is
-  active, it requests cancellation by default; `--no-cancel-on-interrupt` skips
-  that request.
+  active, it requests cancellation.
   A second `tunnel start` or process using the same credential takes over, and the first exits **10**.
 - Exit codes: `0` = passed; `1` = failed / blocked / cancelled; `7` = timeout
   or unsupported. An owned local timeout is inconclusive: start a **new**
@@ -313,8 +316,10 @@ Key behaviors:
   flight during dispatch) and is never resent (exit 7). A BE run expands the
   producer/teardown closure by default. Pass `--skip-dependencies` (`run <test-id> --skip-dependencies`)
   only when this round already verified the producers.
-- Idempotency: the CLI auto-mints an `Idempotency-Key`; replays within 24h return
-  the original run.
+- Retries: a command that launches or changes something is sent once. After a
+  network failure or a server error (exit 10 or 1) the change may or may not have
+  been applied, and running the command again can start and bill a second run;
+  check the project's runs first.
 
 ## 4a. Read the result — plan, or product?
 
@@ -388,7 +393,7 @@ When you tell the user the feature is done, include:
 - The verdict. Don't report `passed` if §4a's sanity check tripped — surface as
   `inconclusive` with the specific signal.
 - If the user wants to inspect a test or run themselves, point them at the
-  dashboard link from the CLI output (`runs[].dashboardUrl` in JSON; a `Dashboard:` line
+  Portal link from the CLI output (`runs[].portalUrl` in JSON; a `portalUrl:` line
   under each run in text mode) — `run`, `run --wait` and `run wait` all carry one when
   the server supplies it (a saved list launched without `--wait` has none until
   `run wait`). It opens that run's page in the Portal.

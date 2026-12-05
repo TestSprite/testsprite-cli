@@ -56,14 +56,6 @@ export interface TriggerRunResponse {
   runId?: string;
   status: 'queued';
   enqueuedAt: string;
-  /**
-   * The EFFECTIVE heal decision the server made for this run.
-   *
-   * OPTIONAL on purpose: a server that predates the field echoes nothing. The
-   * CLI sends no request for it (the server decides per run; code a person
-   * wrote is never re-authored), so the echo is informational.
-   */
-  autoHeal?: boolean;
   /** codeVersion resolved at trigger time from the test row. */
   codeVersion: string;
   /** Resolved target URL (project default when --target-url absent). */
@@ -74,15 +66,11 @@ export interface TriggerRunResponse {
    */
   environment?: RunEnvironmentRef | null;
   /**
-   * Portal deep link for the run's test, built by the server. Present-or-absent
-   * (never null): an older backend, or a run with no resolvable workspace,
-   * OMITS it, and the CLI prints nothing rather than guessing.
+   * Portal deep link to THIS run's result page, built by the server.
+   * Present-or-absent (never null): an older backend, or a run with no
+   * resolvable workspace, OMITS it, and the CLI prints nothing rather than guessing.
    */
-  dashboardUrl?: string;
-  /**
-   * Portal deep link to THIS run's result page. Same present-or-absent contract.
-   */
-  executionUrl?: string;
+  portalUrl?: string;
   /**
    * `true` exactly when the request carried `skipDependencies: true` and this
    * backend handled it; otherwise OMITTED. A CLI that sent the flag and gets no
@@ -162,23 +150,14 @@ export interface RunResponse {
   /** Optional hint from the server; honored by the polling loop. */
   retryAfterSeconds?: number;
   /**
-   * Portal deep link for this run's test. **Server-built only**: the server
-   * alone knows the workspace that owns the project and the portal origin
-   * outside prod, so the CLI never builds one itself.
+   * Portal deep link to this result's own page. **Server-built only**: the
+   * server alone knows the workspace that owns the project and the portal
+   * origin outside prod, so the CLI never builds one itself.
    *
    * A server `null` means "no correct link exists for this run" — the CLI
-   * treats it like an absent field and prints nothing. See
-   * `withRunDashboardUrl` in `commands/test.ts`.
+   * treats it like an absent field and prints nothing.
    */
-  dashboardUrl?: string | null;
-  /**
-   * Portal deep link to this result's own page, the companion to
-   * `dashboardUrl` (which opens the test case). Same server-built /
-   * omit-not-null contract as `dashboardUrl`; when it is absent the job
-   * summary's Result cell shows the bare result id, and an annotation links
-   * the test case instead.
-   */
-  executionUrl?: string | null;
+  portalUrl?: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -299,12 +278,11 @@ export interface ProjectRunResponse {
   projectId: string;
   enqueuedAt: string;
   total: number;
-  autoHeal: boolean;
   maxConcurrency?: number;
   environment: RunEnvironmentRef | null;
   targetUrl: string | null;
   tunnelClientId?: string;
-  dashboardUrl?: string;
+  portalUrl?: string;
   blocked: Array<{ testId: string; resultId: string; reason: string; message?: string }>;
   held: Array<{ testId: string; runId: string; resultId: string }>;
 }
@@ -340,8 +318,6 @@ export interface BatchRunFreshAccepted {
  */
 export interface BatchRunFreshResponse {
   accepted: BatchRunFreshAccepted[];
-  /** See `TriggerRunResponse.autoHeal`; absence means the same thing. */
-  autoHeal?: boolean;
   /**
    * A run-slot conflict. `currentResultId`, when present, is the id of the run
    * ALREADY in flight for this test — under `--wait` the CLI polls it to a
@@ -365,7 +341,7 @@ export interface BatchRunFreshResponse {
    * page exists (several sibling projects, no owning org, or an older
    * backend) — print nothing rather than a dead link.
    */
-  dashboardUrl?: string | null;
+  portalUrl?: string | null;
   /**
    * Exact echo of the request's `targetUrl` when the backend read the override.
    * A missing or different echo makes the CLI refuse the batch rather than

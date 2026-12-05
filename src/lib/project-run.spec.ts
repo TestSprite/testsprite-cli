@@ -48,7 +48,7 @@ describe('project launch transport', () => {
         targetUrl: launched.targetUrl,
         maxConcurrency: 4,
       },
-      { idempotencyKey: 'project-launch', signal },
+      { signal },
     );
     expect(response.body).toEqual(launched);
     expect(response.requestId).toMatch(/^cli_/);
@@ -63,16 +63,16 @@ describe('project launch transport', () => {
       targetUrl: launched.targetUrl,
       maxConcurrency: 4,
     });
-    expect(new Headers(init.headers).get('idempotency-key')).toBe('project-launch');
+    expect(new Headers(init.headers).get('idempotency-key')).toBeNull();
     expect(new Headers(init.headers).get('x-request-id')).toBe(response.requestId);
     expect(init.signal).toBeDefined();
   });
 
   it('rejects a legacy accepted envelope rather than fabricating a project run', async () => {
     const { client } = clientFor({ accepted: [], conflicts: [], deferred: [] });
-    await expect(
-      client.triggerProjectRun('project-1', {}, { idempotencyKey: 'key' }),
-    ).rejects.toMatchObject({ code: 'INTERNAL' });
+    await expect(client.triggerProjectRun('project-1', {})).rejects.toMatchObject({
+      code: 'INTERNAL',
+    });
   });
 
   it('preserves a conflict verbatim and does not retry it', async () => {
@@ -88,9 +88,7 @@ describe('project launch transport', () => {
       },
     };
     const { client, fetchImpl } = clientFor({ error }, 409);
-    await expect(
-      client.triggerProjectRun('project-1', {}, { idempotencyKey: 'key' }),
-    ).rejects.toMatchObject(error);
+    await expect(client.triggerProjectRun('project-1', {})).rejects.toMatchObject(error);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 });

@@ -334,7 +334,7 @@ describe('runUpdate', () => {
     expect(stderr.join('\n')).not.toContain('time(s)/month');
   });
 
-  it('sends an idempotency key', async () => {
+  it('sends no idempotency key', async () => {
     const { credentialsPath } = makeCreds();
     const { calls, fetchImpl } = capturing();
 
@@ -343,7 +343,7 @@ describe('runUpdate', () => {
       { credentialsPath, fetchImpl, ...sink },
     );
 
-    expect(new Headers(calls[0]!.init.headers).get('idempotency-key')).toBeTruthy();
+    expect(new Headers(calls[0]!.init.headers).get('idempotency-key')).toBeNull();
   });
 
   it('surfaces a 404', async () => {
@@ -412,38 +412,6 @@ describe('get → update round trip', () => {
     // of having one.
     expect(runsPerMonth(fetched.cron!)).not.toBeNull();
   });
-
-  it('previews environment pinning under --dry-run without UNSUPPORTED refusal', async () => {
-    const out: string[] = [];
-    const stderr: string[] = [];
-    const result = await runUpdate(
-      { ...BASE, output: 'text', scheduleId: 'sch_1', env: 'staging', dryRun: true },
-      { stdout: l => out.push(l), stderr: l => stderr.push(l) },
-    );
-    expect(result.environment).toBe('staging');
-    expect(result.environmentMode).toBe('pinned');
-    expect(out.join('\n')).toContain('staging (pinned)');
-  });
-
-  it('echoes start and end dates under --dry-run in json output normalized as ISO strings', async () => {
-    const out: string[] = [];
-    const result = await runUpdate(
-      {
-        ...BASE,
-        output: 'json',
-        scheduleId: 'sch_1',
-        start: '2027-01-01',
-        end: '2027-06-01',
-        dryRun: true,
-      },
-      { stdout: l => out.push(l), stderr: () => {} },
-    );
-    expect(result.startAt).toBe(new Date('2027-01-01').toISOString());
-    expect(result.endAt).toBe(new Date('2027-06-01').toISOString());
-    const json = JSON.parse(out.join('\n'));
-    expect(json.startAt).toBe(new Date('2027-01-01').toISOString());
-    expect(json.endAt).toBe(new Date('2027-06-01').toISOString());
-  });
 });
 
 describe('runDelete', () => {
@@ -459,17 +427,7 @@ describe('runDelete', () => {
     ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
   });
 
-  it('lets --dry-run through without --confirm', async () => {
-    const { credentialsPath } = makeCreds();
-    await expect(
-      runDelete(
-        { ...BASE, output: 'json', scheduleId: 'sch_1', dryRun: true },
-        { credentialsPath, ...sink },
-      ),
-    ).resolves.toMatchObject({ scheduleId: expect.any(String) });
-  });
-
-  it('DELETEs the schedule and sends an idempotency key', async () => {
+  it('DELETEs the schedule and sends no idempotency key', async () => {
     const { credentialsPath } = makeCreds();
     const calls: Array<{ url: string; init: RequestInit }> = [];
     const fetchImpl = makeFetch((url, init) => {
@@ -484,7 +442,7 @@ describe('runDelete', () => {
 
     expect(calls[0]!.init.method).toBe('DELETE');
     expect(calls[0]!.url).toContain('/schedules/sch_1');
-    expect(new Headers(calls[0]!.init.headers).get('idempotency-key')).toBeTruthy();
+    expect(new Headers(calls[0]!.init.headers).get('idempotency-key')).toBeNull();
     expect(result).toEqual({ scheduleId: 'sch_1' });
   });
 

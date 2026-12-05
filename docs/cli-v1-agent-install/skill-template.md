@@ -4,7 +4,7 @@ description: TestSprite verification loop — after finishing a feature or fix i
 ---
 
 <!--
-  User-facing content for `testsprite agent install`.
+  User-facing content for `testsprite skills install`.
   The cursor (.mdc), cline (.clinerules), and antigravity (experimental)
   wrappers reuse the body below verbatim and swap only the frontmatter/header.
 -->
@@ -119,8 +119,7 @@ Keep the app listening: a run on the `local` environment opens a tunnel from thi
 machine, and the agent explores the app through one too — when it asks for a
 tunnel, run `testsprite tunnel start` in another terminal and
 `testsprite reply "The tunnel is running."`.
-The port probe fails with exit 5 if nothing listens (`--skip-preflight`
-bypasses it).
+The port probe fails with exit 5 if nothing listens; start the app first.
 The Portal shows local environments without a Run action. Create a public
 environment for deployed apps and select it with `--env <name>`.
 
@@ -274,20 +273,18 @@ Key behaviors:
   result (`resultId`). A project or named launch prints `Run <run-id>` on **stderr** at
   once, and so does a saved list (`--testlist`) under `--wait`; the card on stdout lists
   each run (`Run <run-id>`) with its results and, when the server supplies one, a
-  `Dashboard: <url>` line (that run's page in the Portal).
+  `portalUrl: <url>` line (that run's page in the Portal).
   Parse `runs[].runId`, `results[].resultId` and the outcome counts in `summary` for
   any selection or resumed wait. `partial: true` marks an incomplete timeout or
   interruption. A completed failure can be inspected immediately with `result get`.
-- An **owned** local run requests cancellation by default when waiting stops (timeout,
+- An **owned** local run requests cancellation when waiting stops (timeout,
   Ctrl-C, or a polling failure), then its tunnel closes. Read the reported
   cancellation outcome. For a frontend run cancelled before a terminal verdict,
   the backend attempts a refund. Inspect `refund.status`; cancellation does not
   guarantee a refund.
-  `--no-cancel-on-interrupt` detaches instead, but the owned tunnel still closes.
   An adopted run normally detaches without cancellation and never closes the
   owner's tunnel. If the CLI confirms the owner has disappeared while the run is
-  active, it requests cancellation by default; `--no-cancel-on-interrupt` skips
-  that request.
+  active, it requests cancellation.
   A second `tunnel start` or process using the same credential takes over, and the first exits **10**.
 - Exit codes: `0` = passed; `1` = failed / blocked / cancelled; `7` = timeout
   or unsupported. An owned local timeout is inconclusive: start a **new**
@@ -313,8 +310,10 @@ Key behaviors:
   flight during dispatch) and is never resent (exit 7). A BE run expands the
   producer/teardown closure by default. Pass `--skip-dependencies` (`run <test-id> --skip-dependencies`)
   only when this round already verified the producers.
-- Idempotency: the CLI auto-mints an `Idempotency-Key`; replays within 24h return
-  the original run.
+- Retries: a command that launches or changes something is sent once. After a
+  network failure or a server error (exit 10 or 1) the change may or may not have
+  been applied, and running the command again can start and bill a second run;
+  check the project's runs first.
 
 ## 4a. Read the result — plan, or product?
 
@@ -384,7 +383,7 @@ When you tell the user the feature is done, include:
 - The verdict. Don't report `passed` if §4a's sanity check tripped — surface as
   `inconclusive` with the specific signal.
 - If the user wants to inspect a test or run themselves, point them at the
-  dashboard link from the CLI output (`runs[].dashboardUrl` in JSON; a `Dashboard:` line
+  Portal link from the CLI output (`runs[].portalUrl` in JSON; a `portalUrl:` line
   under each run in text mode) — `run`, `run --wait` and `run wait` all carry one when
   the server supplies it (a saved list launched without `--wait` has none until
   `run wait`). It opens that run's page in the Portal.

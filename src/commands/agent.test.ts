@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import type { Command } from 'commander';
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError, CLIError } from '../lib/errors.js';
 import {
@@ -22,7 +23,8 @@ import {
 import type { AgentDeps, AgentFs, InstallResult, ListResult, StatusResult } from './agent.js';
 import {
   AGENTS_MD_CODEX_BUDGET_BYTES,
-  createAgentCommand,
+  createDeprecatedAgentCommand,
+  createSkillsCommand,
   runInstall,
   runList,
   runStatus,
@@ -148,7 +150,6 @@ describe('runInstall — fresh install', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: [t],
         skills: ['testsprite-verify'],
         force: false,
@@ -179,7 +180,6 @@ describe('runInstall — fresh install', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: ['claude'],
         skills: ['testsprite-verify'],
         force: false,
@@ -201,7 +201,6 @@ describe('runInstall — fresh install', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: ['claude', 'antigravity'],
         skills: ['testsprite-verify'],
         force: false,
@@ -224,7 +223,6 @@ describe('runInstall — fresh install', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: ['cline'],
         skills: ['testsprite-verify'],
         force: false,
@@ -245,7 +243,6 @@ describe('runInstall — fresh install', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: ['cursor'],
         skills: ['testsprite-verify'],
         force: false,
@@ -280,7 +277,6 @@ describe('runInstall — idempotency (skipped)', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: ['claude'],
         skills: ['testsprite-verify'],
         force: false,
@@ -318,7 +314,6 @@ describe('runInstall — conflict (blocked)', () => {
           profile: 'default',
           output: 'text',
           debug: false,
-          dryRun: false,
           target: ['claude'],
           skills: ['testsprite-verify'],
           force: false,
@@ -362,7 +357,6 @@ describe('runInstall — --force', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: ['claude'],
         skills: ['testsprite-verify'],
         force: true,
@@ -398,7 +392,6 @@ describe('runInstall — --force', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: ['claude'],
         skills: ['testsprite-verify'],
         force: true,
@@ -421,7 +414,6 @@ describe('runInstall — --force', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: ['claude'],
         skills: ['testsprite-verify'],
         force: true,
@@ -434,46 +426,6 @@ describe('runInstall — --force', () => {
     expect(store.get(`${abs}.bak.1`)).toBe(secondEdit);
     // abs still holds canonical
     expect(store.get(abs)).toBe(content);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// runInstall — --dry-run
-// ---------------------------------------------------------------------------
-
-describe('runInstall — --dry-run', () => {
-  it('writes nothing to fs; emits banner + would-write lines on stderr', async () => {
-    const { store, fs: agentFs, writeCalls, mkdirCalls } = makeMemFs();
-    const { capture, deps } = makeCapture();
-
-    await runInstall(
-      {
-        profile: 'default',
-        output: 'text',
-        debug: false,
-        dryRun: true,
-        target: ['claude'],
-        skills: ['testsprite-verify'],
-        force: false,
-      },
-      { cwd: CWD, fs: agentFs, ...deps },
-    );
-
-    // No writes
-    expect(writeCalls.length).toBe(0);
-    expect(mkdirCalls.length).toBe(0);
-    expect(store.size).toBe(0);
-
-    const stderrOut = capture.stderr.join('\n');
-    // Banner present
-    expect(stderrOut).toContain('[dry-run] no files written');
-    // Would-write line present
-    expect(stderrOut).toContain('would write');
-    // bytes count present (positive integer)
-    expect(stderrOut).toMatch(/\(\d+ bytes\)/);
-
-    // stdout contains 'dry-run' action
-    expect(capture.stdout.join('\n')).toContain('dry-run');
   });
 });
 
@@ -493,7 +445,6 @@ describe('runInstall — --dir override', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: ['claude'],
         skills: ['testsprite-verify'],
         force: false,
@@ -527,7 +478,6 @@ describe('runInstall — unknown target', () => {
           profile: 'default',
           output: 'text',
           debug: false,
-          dryRun: false,
           target: ['bogus'],
           force: false,
         },
@@ -560,7 +510,6 @@ describe('runInstall — multi-target', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: ['claude', 'cursor'],
         skills: ['testsprite-verify'],
         force: false,
@@ -582,7 +531,6 @@ describe('runInstall — multi-target', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: ['claude,cursor'],
         skills: ['testsprite-verify'],
         force: false,
@@ -609,7 +557,6 @@ describe('runInstall — multi-target', () => {
           profile: 'default',
           output: 'text',
           debug: false,
-          dryRun: false,
           target: ['claude', 'cursor'],
           skills: ['testsprite-verify'],
           force: false,
@@ -646,7 +593,6 @@ describe('runInstall — multi-target', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: ['claude', 'claude'],
         skills: ['testsprite-verify'],
         force: false,
@@ -681,7 +627,6 @@ describe('runInstall — empty target', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: [],
         force: false,
       },
@@ -698,7 +643,7 @@ describe('runInstall — empty target', () => {
     const { deps } = makeCapture();
 
     await runInstall(
-      { profile: 'default', output: 'text', debug: false, dryRun: false, target: [], force: false },
+      { profile: 'default', output: 'text', debug: false, target: [], force: false },
       { cwd: CWD, fs: agentFs, isTTY: false, detect: detectsNothing, ...deps },
     );
 
@@ -718,7 +663,6 @@ describe('runInstall — empty target', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: [],
         skills: ['testsprite-verify'],
         force: false,
@@ -742,7 +686,6 @@ describe('runInstall — empty target', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: [],
         skills: ['testsprite-verify'],
         force: false,
@@ -767,7 +710,6 @@ describe('runInstall — empty target', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: [],
         skills: ['testsprite-verify'],
         force: false,
@@ -793,7 +735,6 @@ describe('runInstall — empty target', () => {
           profile: 'default',
           output: 'text',
           debug: false,
-          dryRun: false,
           target: [],
           skills: ['testsprite-verify'],
           force: false,
@@ -825,7 +766,6 @@ describe('runInstall — empty target', () => {
           profile: 'default',
           output: 'text',
           debug: false,
-          dryRun: false,
           target: ['clyde'],
           skills: ['testsprite-verify'],
           force: false,
@@ -849,7 +789,7 @@ describe('runList', () => {
   it('lists every target, tagging experimental ones with (exp.)', async () => {
     const { capture, deps } = makeCapture();
 
-    await runList({ profile: 'default', output: 'text', debug: false, dryRun: false }, deps);
+    await runList({ profile: 'default', output: 'text', debug: false }, deps);
 
     const out = capture.stdout.join('\n');
     expect(out).toContain('claude');
@@ -872,26 +812,26 @@ describe('runList', () => {
     expect(out).toContain(TARGETS.codex.path);
   });
 
-  it('prints a footer pointing at `agent status` (text mode)', async () => {
+  it('prints a footer pointing at `skills status` (text mode)', async () => {
     const { capture, deps } = makeCapture();
 
-    await runList({ profile: 'default', output: 'text', debug: false, dryRun: false }, deps);
+    await runList({ profile: 'default', output: 'text', debug: false }, deps);
 
-    expect(capture.stderr.join('\n')).toContain('testsprite agent status');
+    expect(capture.stderr.join('\n')).toContain('testsprite skills status');
   });
 
   it('does NOT print the footer in --output json', async () => {
     const { capture, deps } = makeCapture();
 
-    await runList({ profile: 'default', output: 'json', debug: false, dryRun: false }, deps);
+    await runList({ profile: 'default', output: 'json', debug: false }, deps);
 
-    expect(capture.stderr.join('\n')).not.toContain('testsprite agent status');
+    expect(capture.stderr.join('\n')).not.toContain('testsprite skills status');
   });
 
   it('JSON mode emits array of {target, skill, status, path, mode}', async () => {
     const { capture, deps } = makeCapture();
 
-    await runList({ profile: 'default', output: 'json', debug: false, dryRun: false }, deps);
+    await runList({ profile: 'default', output: 'json', debug: false }, deps);
 
     const json = JSON.parse(capture.stdout.join('\n')) as ListResult[];
     expect(Array.isArray(json)).toBe(true);
@@ -921,7 +861,7 @@ describe('runList', () => {
   it('text mode has an AGENT / SKILL / PATH header row (no STATUS/MODE)', async () => {
     const { capture, deps } = makeCapture();
 
-    await runList({ profile: 'default', output: 'text', debug: false, dryRun: false }, deps);
+    await runList({ profile: 'default', output: 'text', debug: false }, deps);
 
     const lines = capture.stdout.join('\n').split('\n');
     expect(lines[0]).toMatch(/AGENT/i);
@@ -946,7 +886,6 @@ describe('runInstall — output modes', () => {
         profile: 'default',
         output: 'json',
         debug: false,
-        dryRun: false,
         target: ['claude'],
         skills: ['testsprite-verify'],
         force: false,
@@ -973,7 +912,6 @@ describe('runInstall — output modes', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: ['claude'],
         skills: ['testsprite-verify'],
         force: false,
@@ -1006,7 +944,7 @@ describe('runInstall — reload hint', () => {
     const { capture, deps } = makeCapture();
 
     await runInstall(
-      { ...base, output: 'text', dryRun: false, target: ['claude'] },
+      { ...base, output: 'text', target: ['claude'] },
       { cwd: CWD, fs: agentFs, ...deps },
     );
 
@@ -1020,7 +958,7 @@ describe('runInstall — reload hint', () => {
     const { capture, deps } = makeCapture();
 
     await runInstall(
-      { ...base, skills: [...DEFAULT_SKILLS], output: 'text', dryRun: false, target: ['claude'] },
+      { ...base, skills: [...DEFAULT_SKILLS], output: 'text', target: ['claude'] },
       { cwd: CWD, fs: agentFs, ...deps },
     );
 
@@ -1038,7 +976,7 @@ describe('runInstall — reload hint', () => {
     const { capture, deps } = makeCapture();
 
     await runInstall(
-      { ...base, output: 'text', dryRun: false, target: ['codex'] },
+      { ...base, output: 'text', target: ['codex'] },
       { cwd: CWD, fs: agentFs, ...deps },
     );
 
@@ -1056,7 +994,7 @@ describe('runInstall — reload hint', () => {
     seedFile(agentsAbs, `${MANAGED_SECTION_BEGIN}\nOLD CONTENT\n${MANAGED_SECTION_END}\n`);
 
     await runInstall(
-      { ...base, output: 'text', dryRun: false, target: ['codex'] },
+      { ...base, output: 'text', target: ['codex'] },
       { cwd: CWD, fs: agentFs, ...deps },
     );
 
@@ -1070,14 +1008,14 @@ describe('runInstall — reload hint', () => {
 
     const agentsAbs = path.resolve(CWD, TARGETS.codex.path);
     await runInstall(
-      { ...base, output: 'text', dryRun: false, target: ['codex'] },
+      { ...base, output: 'text', target: ['codex'] },
       { cwd: CWD, fs: agentFs, ...deps1 },
     );
     seedFile(agentsAbs, store.get(agentsAbs)!);
 
     const { capture, deps } = makeCapture();
     await runInstall(
-      { ...base, output: 'text', dryRun: false, target: ['codex'] },
+      { ...base, output: 'text', target: ['codex'] },
       { cwd: CWD, fs: agentFs, ...deps },
     );
 
@@ -1095,7 +1033,7 @@ describe('runInstall — reload hint', () => {
 
     await expect(
       runInstall(
-        { ...base, output: 'text', dryRun: false, target: ['claude', 'cursor'] },
+        { ...base, output: 'text', target: ['claude', 'cursor'] },
         { cwd: CWD, fs: agentFs, ...deps },
       ),
     ).rejects.toThrow(CLIError);
@@ -1116,23 +1054,11 @@ describe('runInstall — reload hint', () => {
     const { capture, deps } = makeCapture();
 
     await runInstall(
-      { ...base, output: 'text', dryRun: false, target: ['claude'] },
+      { ...base, output: 'text', target: ['claude'] },
       { cwd: CWD, fs: agentFs, ...deps },
     );
 
     expect(capture.stdout.join('\n')).toContain('skipped');
-    expect(capture.stderr.join('\n')).not.toContain('[hint] Reopen');
-  });
-
-  it('does NOT emit the reload hint under --dry-run', async () => {
-    const { fs: agentFs } = makeMemFs();
-    const { capture, deps } = makeCapture();
-
-    await runInstall(
-      { ...base, output: 'text', dryRun: true, target: ['claude'] },
-      { cwd: CWD, fs: agentFs, ...deps },
-    );
-
     expect(capture.stderr.join('\n')).not.toContain('[hint] Reopen');
   });
 
@@ -1141,7 +1067,7 @@ describe('runInstall — reload hint', () => {
     const { capture, deps } = makeCapture();
 
     await runInstall(
-      { ...base, output: 'json', dryRun: false, target: ['claude'] },
+      { ...base, output: 'json', target: ['claude'] },
       { cwd: CWD, fs: agentFs, ...deps },
     );
 
@@ -1150,15 +1076,15 @@ describe('runInstall — reload hint', () => {
 });
 
 // ---------------------------------------------------------------------------
-// createAgentCommand wiring (parseAsync smoke tests)
+// createSkillsCommand wiring (parseAsync smoke tests)
 // ---------------------------------------------------------------------------
 
-describe('createAgentCommand wiring', () => {
-  it('agent install with unknown target via parseAsync → throws CLIError exit 5', async () => {
+describe('createSkillsCommand wiring', () => {
+  it('skills install with unknown target via parseAsync → throws CLIError exit 5', async () => {
     const { fs: agentFs } = makeMemFs();
     const { deps } = makeCapture();
 
-    const command = createAgentCommand({ cwd: CWD, fs: agentFs, ...deps });
+    const command = createSkillsCommand({ cwd: CWD, fs: agentFs, ...deps });
     // We need a parent for optsWithGlobals to work
     const parent = new (await import('commander')).Command('testsprite');
     parent.option('--output <mode>', 'output', 'text');
@@ -1166,12 +1092,18 @@ describe('createAgentCommand wiring', () => {
     parent.option('--endpoint-url <url>');
     parent.option('--debug', 'debug', false);
     parent.option('--verbose', 'verbose', false);
-    parent.option('--dry-run', 'dry-run', false);
     parent.addCommand(command);
 
     let thrown: unknown;
     try {
-      await parent.parseAsync(['node', 'ts', 'agent', 'install', '--target=bogus', `--dir=${CWD}`]);
+      await parent.parseAsync([
+        'node',
+        'ts',
+        'skills',
+        'install',
+        '--target=bogus',
+        `--dir=${CWD}`,
+      ]);
     } catch (err) {
       thrown = err;
     }
@@ -1183,20 +1115,51 @@ describe('createAgentCommand wiring', () => {
     expect(isValidationErr).toBe(true);
   });
 
-  it('agent list via parseAsync → stdout contains all targets', async () => {
+  it('skills install --dry-run via parseAsync → unknown option, writes nothing', async () => {
+    const { deps } = makeCapture();
+    const { fs: agentFs, writeCalls, mkdirCalls } = makeMemFs();
+    const command = createSkillsCommand({ cwd: CWD, fs: agentFs, ...deps });
+    const { Command, CommanderError } = await import('commander');
+    const parent = new Command('testsprite');
+    parent.option('--output <mode>', 'output', 'text');
+    parent.option('--profile <name>', 'profile', 'default');
+    parent.addCommand(command);
+    // Throw instead of process.exit, and keep Commander's own message off the
+    // test's stderr. The exit code and the pointer line are added at the top
+    // level; the subprocess and e2e suites assert them.
+    const install = command.commands.find(c => c.name() === 'install')!;
+    for (const c of [parent, command, install]) {
+      c.exitOverride();
+      c.configureOutput({ writeErr: () => {} });
+    }
+
+    let thrown: unknown;
+    try {
+      await parent.parseAsync(['node', 'ts', 'skills', 'install', 'claude', '--dry-run']);
+    } catch (err) {
+      thrown = err;
+    }
+
+    expect(thrown).toBeInstanceOf(CommanderError);
+    expect((thrown as InstanceType<typeof CommanderError>).code).toBe('commander.unknownOption');
+    expect((thrown as Error).message).toContain("unknown option '--dry-run'");
+    expect(writeCalls).toEqual([]);
+    expect(mkdirCalls).toEqual([]);
+  });
+
+  it('skills list via parseAsync → stdout contains all targets', async () => {
     const { deps, capture } = makeCapture();
 
-    const command = createAgentCommand({ cwd: CWD, ...deps });
+    const command = createSkillsCommand({ cwd: CWD, ...deps });
     const parent = new (await import('commander')).Command('testsprite');
     parent.option('--output <mode>', 'output', 'text');
     parent.option('--profile <name>', 'profile', 'default');
     parent.option('--endpoint-url <url>');
     parent.option('--debug', 'debug', false);
     parent.option('--verbose', 'verbose', false);
-    parent.option('--dry-run', 'dry-run', false);
     parent.addCommand(command);
 
-    await parent.parseAsync(['node', 'ts', 'agent', 'list']);
+    await parent.parseAsync(['node', 'ts', 'skills', 'list']);
 
     const out = capture.stdout.join('\n');
     expect(out).toContain('claude');
@@ -1204,33 +1167,94 @@ describe('createAgentCommand wiring', () => {
   });
 
   // -------------------------------------------------------------------------
-  // `agent install <target>` positional argument
+  // The old group name, `agent`
   // -------------------------------------------------------------------------
   //
-  // Before the fix, `install` declared only `--target <t>` with no
-  // `.argument()`, so Commander silently dropped an excess positional and
-  // `install` fell through to the non-TTY default-to-claude path regardless
-  // of what was typed — `agent install cursor` installed claude's skill with
-  // exit 0 and zero signal. These tests exercise the real Commander wiring
-  // (not just `runInstall` directly) so a regression in the `.argument()`
-  // declaration itself would be caught, not just a regression in the
-  // downstream parsing logic.
+  // The group was `agent` until it was renamed `skills`. Installed skill files,
+  // CI steps (`agent status` exits 1 to gate) and old `doctor` output still
+  // spell the old name, so it keeps working and says what the new name is.
 
-  it('agent install <target> (positional) via parseAsync installs the named target, not the claude default', async () => {
-    const { store, fs: agentFs } = makeMemFs();
-    const { deps } = makeCapture();
-
-    const command = createAgentCommand({ cwd: CWD, fs: agentFs, ...deps });
+  async function parentWith(command: Command) {
     const parent = new (await import('commander')).Command('testsprite');
     parent.option('--output <mode>', 'output', 'text');
     parent.option('--profile <name>', 'profile', 'default');
     parent.option('--endpoint-url <url>');
     parent.option('--debug', 'debug', false);
     parent.option('--verbose', 'verbose', false);
-    parent.option('--dry-run', 'dry-run', false);
+    parent.addCommand(command);
+    return parent;
+  }
+
+  const RENAMED_NOTE = '[warn] `testsprite agent` is now `testsprite skills`';
+
+  it('agent install <target> (the old name) still installs and names the new command on stderr', async () => {
+    const { store, fs: agentFs } = makeMemFs();
+    const { deps, capture } = makeCapture();
+
+    const parent = await parentWith(
+      createDeprecatedAgentCommand({ cwd: CWD, fs: agentFs, ...deps }),
+    );
+    await parent.parseAsync(['node', 'ts', 'agent', 'install', 'cursor', `--dir=${CWD}`]);
+
+    const cursorAbs = path.resolve(CWD, pathFor('cursor', 'testsprite-verify'));
+    expect(store.get(cursorAbs)).toBe(renderForTarget('cursor', 'testsprite-verify').content);
+    const notes = capture.stderr.filter(line => line.startsWith(RENAMED_NOTE));
+    expect(notes).toEqual([
+      '[warn] `testsprite agent` is now `testsprite skills`; run `testsprite skills install` instead. The old name still works.',
+    ]);
+  });
+
+  it('agent install --output json (the old name) prints no note, so a failure leaves stderr one JSON document', async () => {
+    const { fs: agentFs } = makeMemFs();
+    const { deps, capture } = makeCapture();
+
+    const parent = await parentWith(
+      createDeprecatedAgentCommand({ cwd: CWD, fs: agentFs, ...deps }),
+    );
+    await expect(
+      parent.parseAsync(['node', 'ts', '--output', 'json', 'agent', 'install', 'bogus']),
+    ).rejects.toBeDefined();
+
+    expect(capture.stderr.some(line => line.startsWith(RENAMED_NOTE))).toBe(false);
+  });
+
+  it('skills install prints no rename note', async () => {
+    const { fs: agentFs } = makeMemFs();
+    const { deps, capture } = makeCapture();
+
+    const parent = await parentWith(createSkillsCommand({ cwd: CWD, fs: agentFs, ...deps }));
+    await parent.parseAsync(['node', 'ts', 'skills', 'install', 'cursor', `--dir=${CWD}`]);
+
+    expect(capture.stderr.some(line => line.includes('is now'))).toBe(false);
+  });
+
+  // -------------------------------------------------------------------------
+  // `skills install <target>` positional argument
+  // -------------------------------------------------------------------------
+  //
+  // Before the fix, `install` declared only `--target <t>` with no
+  // `.argument()`, so Commander silently dropped an excess positional and
+  // `install` fell through to the non-TTY default-to-claude path regardless
+  // of what was typed — `skills install cursor` installed claude's skill with
+  // exit 0 and zero signal. These tests exercise the real Commander wiring
+  // (not just `runInstall` directly) so a regression in the `.argument()`
+  // declaration itself would be caught, not just a regression in the
+  // downstream parsing logic.
+
+  it('skills install <target> (positional) via parseAsync installs the named target, not the claude default', async () => {
+    const { store, fs: agentFs } = makeMemFs();
+    const { deps } = makeCapture();
+
+    const command = createSkillsCommand({ cwd: CWD, fs: agentFs, ...deps });
+    const parent = new (await import('commander')).Command('testsprite');
+    parent.option('--output <mode>', 'output', 'text');
+    parent.option('--profile <name>', 'profile', 'default');
+    parent.option('--endpoint-url <url>');
+    parent.option('--debug', 'debug', false);
+    parent.option('--verbose', 'verbose', false);
     parent.addCommand(command);
 
-    await parent.parseAsync(['node', 'ts', 'agent', 'install', 'cursor', `--dir=${CWD}`]);
+    await parent.parseAsync(['node', 'ts', 'skills', 'install', 'cursor', `--dir=${CWD}`]);
 
     const cursorAbs = path.resolve(CWD, pathFor('cursor', 'testsprite-verify'));
     const claudeAbs = path.resolve(CWD, pathFor('claude', 'testsprite-verify'));
@@ -1238,44 +1262,42 @@ describe('createAgentCommand wiring', () => {
     expect(store.has(claudeAbs)).toBe(false);
   });
 
-  it('agent install <target1> <target2> (multiple positionals) via parseAsync installs both', async () => {
+  it('skills install <target1> <target2> (multiple positionals) via parseAsync installs both', async () => {
     const { store, fs: agentFs } = makeMemFs();
     const { deps } = makeCapture();
 
-    const command = createAgentCommand({ cwd: CWD, fs: agentFs, ...deps });
+    const command = createSkillsCommand({ cwd: CWD, fs: agentFs, ...deps });
     const parent = new (await import('commander')).Command('testsprite');
     parent.option('--output <mode>', 'output', 'text');
     parent.option('--profile <name>', 'profile', 'default');
     parent.option('--endpoint-url <url>');
     parent.option('--debug', 'debug', false);
     parent.option('--verbose', 'verbose', false);
-    parent.option('--dry-run', 'dry-run', false);
     parent.addCommand(command);
 
-    await parent.parseAsync(['node', 'ts', 'agent', 'install', 'cline', 'kiro', `--dir=${CWD}`]);
+    await parent.parseAsync(['node', 'ts', 'skills', 'install', 'cline', 'kiro', `--dir=${CWD}`]);
 
     expect(store.has(path.resolve(CWD, pathFor('cline', 'testsprite-verify')))).toBe(true);
     expect(store.has(path.resolve(CWD, pathFor('kiro', 'testsprite-verify')))).toBe(true);
   });
 
-  it('agent install <target> --target <other> via parseAsync merges positional and flag targets', async () => {
+  it('skills install <target> --target <other> via parseAsync merges positional and flag targets', async () => {
     const { store, fs: agentFs } = makeMemFs();
     const { deps } = makeCapture();
 
-    const command = createAgentCommand({ cwd: CWD, fs: agentFs, ...deps });
+    const command = createSkillsCommand({ cwd: CWD, fs: agentFs, ...deps });
     const parent = new (await import('commander')).Command('testsprite');
     parent.option('--output <mode>', 'output', 'text');
     parent.option('--profile <name>', 'profile', 'default');
     parent.option('--endpoint-url <url>');
     parent.option('--debug', 'debug', false);
     parent.option('--verbose', 'verbose', false);
-    parent.option('--dry-run', 'dry-run', false);
     parent.addCommand(command);
 
     await parent.parseAsync([
       'node',
       'ts',
-      'agent',
+      'skills',
       'install',
       'antigravity',
       '--target=windsurf',
@@ -1286,23 +1308,22 @@ describe('createAgentCommand wiring', () => {
     expect(store.has(path.resolve(CWD, pathFor('windsurf', 'testsprite-verify')))).toBe(true);
   });
 
-  it('agent install <unknown-target> (positional) via parseAsync throws CLIError exit 5', async () => {
+  it('skills install <unknown-target> (positional) via parseAsync throws CLIError exit 5', async () => {
     const { fs: agentFs } = makeMemFs();
     const { deps } = makeCapture();
 
-    const command = createAgentCommand({ cwd: CWD, fs: agentFs, ...deps });
+    const command = createSkillsCommand({ cwd: CWD, fs: agentFs, ...deps });
     const parent = new (await import('commander')).Command('testsprite');
     parent.option('--output <mode>', 'output', 'text');
     parent.option('--profile <name>', 'profile', 'default');
     parent.option('--endpoint-url <url>');
     parent.option('--debug', 'debug', false);
     parent.option('--verbose', 'verbose', false);
-    parent.option('--dry-run', 'dry-run', false);
     parent.addCommand(command);
 
     let thrown: unknown;
     try {
-      await parent.parseAsync(['node', 'ts', 'agent', 'install', 'banana', `--dir=${CWD}`]);
+      await parent.parseAsync(['node', 'ts', 'skills', 'install', 'banana', `--dir=${CWD}`]);
     } catch (err) {
       thrown = err;
     }
@@ -1329,7 +1350,6 @@ describe('runInstall — all own-file targets', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: [...OWN_FILE_TARGETS],
         skills: ['testsprite-verify'],
         force: false,
@@ -1348,37 +1368,6 @@ describe('runInstall — all own-file targets', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Dry-run for all seven own-file targets
-// ---------------------------------------------------------------------------
-
-describe('runInstall — dry-run all own-file targets', () => {
-  it('writes nothing for any of the seven own-file targets (default 3 skills = 21 would-write lines)', async () => {
-    const { store, fs: agentFs } = makeMemFs();
-    const { capture, deps } = makeCapture();
-
-    await runInstall(
-      {
-        profile: 'default',
-        output: 'text',
-        debug: false,
-        dryRun: true,
-        target: ['claude', 'cursor', 'cline', 'antigravity', 'kiro', 'windsurf', 'copilot'],
-        force: false,
-      },
-      { cwd: CWD, fs: agentFs, ...deps },
-    );
-
-    expect(store.size).toBe(0);
-    const stderrOut = capture.stderr.join('\n');
-    // Banner appears once
-    expect(stderrOut).toContain('[dry-run] no files written');
-    // 7 targets × 3 default skills = 21 would-write lines
-    const wouldWriteLines = stderrOut.split('\n').filter(l => l.includes('would write'));
-    expect(wouldWriteLines.length).toBe(21);
-  });
-});
-
-// ---------------------------------------------------------------------------
 // Default AgentFs adapter (real disk I/O) — covers the adapter functions
 // ---------------------------------------------------------------------------
 
@@ -1392,7 +1381,6 @@ describe('runInstall — default AgentFs (real disk)', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: ['claude'],
         skills: ['testsprite-verify'],
         force: false,
@@ -1418,7 +1406,6 @@ describe('runInstall — default AgentFs (real disk)', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: ['claude'],
         skills: ['testsprite-verify'],
         force: false,
@@ -1434,7 +1421,6 @@ describe('runInstall — default AgentFs (real disk)', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: ['claude'],
         skills: ['testsprite-verify'],
         force: false,
@@ -1456,7 +1442,6 @@ describe('runInstall — default AgentFs (real disk)', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: ['claude'],
         skills: ['testsprite-verify'],
         force: false,
@@ -1480,7 +1465,6 @@ describe('runInstall — default AgentFs (real disk)', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: ['claude'],
         skills: ['testsprite-verify'],
         force: true,
@@ -1517,7 +1501,6 @@ describe('runInstall — default AgentFs (real disk)', () => {
             profile: 'default',
             output: 'text',
             debug: false,
-            dryRun: false,
             target: ['claude'],
             skills: ['testsprite-verify'],
             force: false,
@@ -1559,7 +1542,6 @@ describe('runInstall — default AgentFs (real disk)', () => {
             profile: 'default',
             output: 'text',
             debug: false,
-            dryRun: false,
             target: ['claude'],
             skills: ['testsprite-verify'],
             force: true,
@@ -1587,7 +1569,6 @@ const BASE_OPTS = {
   profile: 'default' as const,
   output: 'text' as const,
   debug: false,
-  dryRun: false,
   skills: ['testsprite-verify'],
 };
 
@@ -1732,50 +1713,6 @@ describe('runInstall — symlink safety', () => {
     expect((thrown as CLIError).exitCode).toBe(5);
     expect((thrown as CLIError).message).toContain('symlink');
     expect(writeCalls.length).toBe(0); // never wrote a .bak nor through the link
-  });
-
-  it('dry-run: refuses (exit 5) when the target file is a symlink (parity with real install)', async () => {
-    const { fs: agentFs, writeCalls, seedSymlink } = makeMemFs();
-    // Same planted SKILL.md symlink as the real-install case above: dry-run
-    // must report the same refusal the real install would, not a success.
-    seedSymlink(path.resolve(CWD, TARGETS.claude.path));
-    const { deps } = makeCapture();
-
-    let thrown: unknown;
-    try {
-      await runInstall(
-        { ...BASE_OPTS, target: ['claude'], force: false, dryRun: true },
-        { cwd: CWD, fs: agentFs, ...deps },
-      );
-    } catch (err) {
-      thrown = err;
-    }
-
-    expect(thrown).toBeInstanceOf(CLIError);
-    expect((thrown as CLIError).exitCode).toBe(5);
-    expect((thrown as CLIError).message).toContain('symlink');
-    expect(writeCalls.length).toBe(0);
-  });
-
-  it('dry-run: refuses (exit 5) when a parent path component is a symlink', async () => {
-    const { fs: agentFs, writeCalls, seedSymlink } = makeMemFs();
-    seedSymlink(path.resolve(CWD, '.claude'));
-    const { deps } = makeCapture();
-
-    let thrown: unknown;
-    try {
-      await runInstall(
-        { ...BASE_OPTS, target: ['claude'], force: false, dryRun: true },
-        { cwd: CWD, fs: agentFs, ...deps },
-      );
-    } catch (err) {
-      thrown = err;
-    }
-
-    expect(thrown).toBeInstanceOf(CLIError);
-    expect((thrown as CLIError).exitCode).toBe(5);
-    expect((thrown as CLIError).message).toContain('symlink');
-    expect(writeCalls.length).toBe(0);
   });
 
   it('does not write through a symlinked .bak slot — backs up to a numbered slot', async () => {
@@ -2042,46 +1979,6 @@ describe('runInstall — codex managed-section: corrupt sentinel → exit 5', ()
   });
 });
 
-describe('runInstall — codex managed-section: --dry-run', () => {
-  it('writes nothing; reports managed section in dry-run output', async () => {
-    const { store, fs: agentFs, writeCalls, mkdirCalls } = makeMemFs();
-    const { capture, deps } = makeCapture();
-
-    await runInstall(
-      { ...BASE_OPTS, dryRun: true, target: ['codex'], force: false },
-      { cwd: CWD, fs: agentFs, ...deps },
-    );
-
-    expect(store.size).toBe(0);
-    expect(writeCalls.length).toBe(0);
-    expect(mkdirCalls.length).toBe(0);
-
-    const stderrOut = capture.stderr.join('\n');
-    expect(stderrOut).toContain('[dry-run] no files written');
-    expect(stderrOut).toContain('managed section');
-    // stdout has dry-run action
-    expect(capture.stdout.join('\n')).toContain('dry-run');
-  });
-
-  it('dry-run + AGENTS.md already present: still writes nothing', async () => {
-    const { store, fs: agentFs, seedFile, writeCalls } = makeMemFs();
-    const { deps } = makeCapture();
-
-    const agentsAbs = path.resolve(CWD, TARGETS.codex.path);
-    seedFile(agentsAbs, '# Existing notes\n');
-    const contentBefore = store.get(agentsAbs);
-
-    await runInstall(
-      { ...BASE_OPTS, dryRun: true, target: ['codex'], force: false },
-      { cwd: CWD, fs: agentFs, ...deps },
-    );
-
-    // Content unchanged
-    expect(store.get(agentsAbs)).toBe(contentBefore);
-    expect(writeCalls.length).toBe(0);
-  });
-});
-
 // ---------------------------------------------------------------------------
 // [P2] AGENTS.md 32 KiB budget warning
 // Codex has a documented ~32 KiB load budget per AGENTS.md. When the would-be
@@ -2134,6 +2031,48 @@ describe('[codex-P2] AGENTS.md 32 KiB budget warning', () => {
     // The write must still happen (warning is advisory, not a refusal)
     expect(capture.stderr.some(l => l.includes('section-'))).toBe(false); // action only in stdout
     expect(capture.stdout.join('\n')).toMatch(/section-installed|section-updated/);
+  });
+
+  it('no warning when AGENTS.md is absent (the section alone is under budget)', async () => {
+    const { store, fs: agentFs } = makeMemFs();
+    const { capture, deps } = makeCapture();
+
+    await runInstall(
+      { ...BASE_OPTS, target: ['codex'], force: false },
+      { cwd: CWD, fs: agentFs, ...deps },
+    );
+
+    expect(store.has(path.resolve(CWD, TARGETS.codex.path))).toBe(true);
+    expect(capture.stderr.join('\n')).not.toMatch(/\[warn\].*Codex/i);
+  });
+
+  it('replace path: no warning when the composed file is under budget even though existing + section is over', async () => {
+    const { store, fs: agentFs, seedFile } = makeMemFs();
+    const { capture, deps } = makeCapture();
+    const agentsAbs = path.resolve(CWD, TARGETS.codex.path);
+
+    // Old managed section with a 6 KiB body + 25 KiB of user prose. existing
+    // (~31.9 KiB) + the new section is over 32 KiB, but the replace drops the
+    // old body, so the file actually written is under budget.
+    const oldSection = `${MANAGED_SECTION_BEGIN}\n${'o'.repeat(6 * 1024)}\n${MANAGED_SECTION_END}\n`;
+    const userProse = `# My own AGENTS.md\n${'u'.repeat(25 * 1024)}\n`;
+    seedFile(agentsAbs, `${userProse}\n${oldSection}`);
+
+    await runInstall(
+      { ...BASE_OPTS, target: ['codex'], force: false },
+      { cwd: CWD, fs: agentFs, ...deps },
+    );
+
+    const written = store.get(agentsAbs)!;
+    expect(capture.stdout.join('\n')).toContain('section-updated');
+    expect(written).toContain(userProse);
+    expect(written).not.toContain('o'.repeat(6 * 1024));
+    expect(Buffer.byteLength(written, 'utf8')).toBeLessThanOrEqual(AGENTS_MD_CODEX_BUDGET_BYTES);
+    expect(capture.stderr.join('\n')).not.toMatch(/\[warn\].*Codex/i);
+  });
+
+  it('reports AGENTS_MD_CODEX_BUDGET_BYTES constant publicly (sanity)', () => {
+    expect(AGENTS_MD_CODEX_BUDGET_BYTES).toBe(32768);
   });
 });
 
@@ -2291,88 +2230,18 @@ describe('[codex-P2] sentinel standalone-line matching', () => {
 });
 
 // ---------------------------------------------------------------------------
-// [B-E2E-04] Fix 4 regression — codex --dry-run warns when existing file
-//            + section would exceed the 32 KiB Codex budget
+// codex: a symlinked AGENTS.md fails closed (exit 5) before any read, and a
+// read failure is never treated as an absent file.
 // ---------------------------------------------------------------------------
 
-describe('[B-E2E-04] codex --dry-run: over-budget warning (Fix 4 regression)', () => {
-  const BASE_OPTS_DRY = {
-    profile: 'default' as const,
-    output: 'text' as const,
-    debug: false,
-    dryRun: true,
-    force: false,
-  };
-
-  it('emits [warn] on stderr when existing AGENTS.md + section > 32 KiB; writes nothing', async () => {
-    const { store, fs: agentFs, seedFile, writeCalls } = makeMemFs();
-    const { capture, deps } = makeCapture();
-
-    const agentsAbs = path.resolve(CWD, TARGETS.codex.path);
-
-    // Seed an AGENTS.md that is large enough to push the total over budget.
-    // AGENTS_MD_CODEX_BUDGET_BYTES = 32768.
-    // We use 31 KiB of existing content so that existing + section > 32 KiB.
-    const bigExisting = '#'.repeat(31 * 1024);
-    seedFile(agentsAbs, bigExisting);
-
-    await runInstall({ ...BASE_OPTS_DRY, target: ['codex'] }, { cwd: CWD, fs: agentFs, ...deps });
-
-    // Must not write anything in dry-run
-    expect(writeCalls.length).toBe(0);
-    expect(store.get(agentsAbs)).toBe(bigExisting); // unchanged
-
-    // Must emit a [warn] about the budget
-    const stderrOut = capture.stderr.join('\n');
-    expect(stderrOut).toMatch(/\[warn\].*bytes.*Codex/i);
-  });
-
-  it('does NOT warn when AGENTS.md is absent (fresh install would be under budget)', async () => {
-    const { fs: agentFs, writeCalls } = makeMemFs();
-    const { capture, deps } = makeCapture();
-
-    await runInstall({ ...BASE_OPTS_DRY, target: ['codex'] }, { cwd: CWD, fs: agentFs, ...deps });
-
-    // Dry-run = no writes
-    expect(writeCalls.length).toBe(0);
-
-    // No over-budget warning when file is absent (section alone is ≤ 32 KiB)
-    const stderrOut = capture.stderr.join('\n');
-    expect(stderrOut).not.toMatch(/\[warn\].*Codex/i);
-  });
-
-  it('reports AGENTS_MD_CODEX_BUDGET_BYTES constant publicly (sanity)', () => {
-    expect(AGENTS_MD_CODEX_BUDGET_BYTES).toBe(32768);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// [P2 regression] codex --dry-run: symlinked AGENTS.md must fail-close (exit 5)
-// before any readFile call — dry-run must apply the same symlink guard as the
-// real install path (inspectTargetPath runs first in both modes).
-// ---------------------------------------------------------------------------
-
-describe('[P2] codex --dry-run: symlink fail-close (same guard as real install)', () => {
-  const BASE_OPTS_DRY = {
-    profile: 'default' as const,
-    output: 'text' as const,
-    debug: false,
-    dryRun: true,
-    force: false,
-  };
-
-  it('symlinked AGENTS.md + --dry-run → exit 5, readFile never called', async () => {
-    // The final AGENTS.md path is a symlink. In dry-run the old code called
-    // readFile BEFORE inspectTargetPath, so the symlink was followed silently.
-    // The fix runs inspectTargetPath first in both modes; this test is the
-    // regression gate.
+describe('runInstall — codex managed-section: symlink and read failure', () => {
+  it('symlinked AGENTS.md → exit 5, readFile never called, nothing written', async () => {
     const { fs: agentFs, writeCalls, seedSymlink } = makeMemFs();
     const { deps } = makeCapture();
 
-    // Seed AGENTS.md as a symlink at the codex landing path.
+    // AGENTS.md itself is a symlink at the codex landing path.
     seedSymlink(path.resolve(CWD, TARGETS.codex.path));
 
-    // Also confirm readFile is never called by using a custom fs
     let readFileCalled = false;
     const spyFs: AgentFs = {
       ...agentFs,
@@ -2384,7 +2253,10 @@ describe('[P2] codex --dry-run: symlink fail-close (same guard as real install)'
 
     let thrown: unknown;
     try {
-      await runInstall({ ...BASE_OPTS_DRY, target: ['codex'] }, { cwd: CWD, fs: spyFs, ...deps });
+      await runInstall(
+        { ...BASE_OPTS, target: ['codex'], force: false },
+        { cwd: CWD, fs: spyFs, ...deps },
+      );
     } catch (err) {
       thrown = err;
     }
@@ -2393,79 +2265,13 @@ describe('[P2] codex --dry-run: symlink fail-close (same guard as real install)'
     expect((thrown as CLIError).exitCode).toBe(5);
     expect((thrown as CLIError).message).toContain('symlink');
     expect(writeCalls.length).toBe(0);
-    // readFile must never have been called on the symlinked path
+    // The path check runs before the read, so the link is never followed.
     expect(readFileCalled).toBe(false);
   });
 
-  it('regular AGENTS.md + --dry-run: lstat check passes, readFile called normally', async () => {
-    // Confirm normal operation is not disrupted: a regular AGENTS.md file
-    // is lstat-checked (not a symlink), then readFile runs for the budget check.
-    const { fs: agentFs, writeCalls, seedFile } = makeMemFs();
-    const { capture, deps } = makeCapture();
-
-    const agentsAbs = path.resolve(CWD, TARGETS.codex.path);
-    // Seed a regular file (not a symlink)
-    seedFile(agentsAbs, '# My Project\nSome content.\n');
-
-    await runInstall({ ...BASE_OPTS_DRY, target: ['codex'] }, { cwd: CWD, fs: agentFs, ...deps });
-
-    // No writes (dry-run)
-    expect(writeCalls.length).toBe(0);
-    // Stdout reports dry-run action
-    expect(capture.stdout.join('\n')).toContain('dry-run');
-  });
-});
-
-// ---------------------------------------------------------------------------
-// codex --dry-run budget: measure the COMPOSED result, not existing+section
-// (replace must not double-count the old block), and surface non-ENOENT read
-// failures instead of treating them as absence.
-// ---------------------------------------------------------------------------
-
-describe('codex --dry-run: composed-size precision + read-failure surfacing', () => {
-  const BASE_OPTS_DRY = {
-    profile: 'default' as const,
-    output: 'text' as const,
-    debug: false,
-    dryRun: true,
-    force: false,
-  };
-
-  it('replace path: no warn when the composed file is under budget even though existing+section is over', async () => {
+  it('non-ENOENT read failure (EACCES) → the install fails and writes nothing', async () => {
     const { store, fs: agentFs, seedFile, writeCalls } = makeMemFs();
     const { capture, deps } = makeCapture();
-    const agentsAbs = path.resolve(CWD, TARGETS.codex.path);
-
-    // Old managed section with a 6 KiB body + 25 KiB of user prose.
-    // existing (~31.9 KiB) + new section (~6.2 KiB: verify codex body +
-    // onboard aggregate) > 32 KiB → the OLD formula would warn; the composed
-    // replace result (25 KiB + new section) is under budget → no warn expected.
-    const oldSection = `${MANAGED_SECTION_BEGIN}\n${'o'.repeat(6 * 1024)}\n${MANAGED_SECTION_END}\n`;
-    const userProse = `# My own AGENTS.md\n${'u'.repeat(25 * 1024)}\n`;
-    seedFile(agentsAbs, `${userProse}\n${oldSection}`);
-
-    await runInstall({ ...BASE_OPTS_DRY, target: ['codex'] }, { cwd: CWD, fs: agentFs, ...deps });
-
-    expect(writeCalls.length).toBe(0);
-    expect(store.get(agentsAbs)).toBe(`${userProse}\n${oldSection}`);
-    expect(capture.stderr.join('\n')).not.toMatch(/\[warn\].*Codex/i);
-  });
-
-  it('corrupt sentinel + --dry-run → exit 5 (same outcome the real install would report), no writes', async () => {
-    const { fs: agentFs, seedFile, writeCalls } = makeMemFs();
-    const { deps } = makeCapture();
-    const agentsAbs = path.resolve(CWD, TARGETS.codex.path);
-    seedFile(agentsAbs, `user content\n${MANAGED_SECTION_BEGIN}\nno end sentinel here\n`);
-
-    await expect(
-      runInstall({ ...BASE_OPTS_DRY, target: ['codex'] }, { cwd: CWD, fs: agentFs, ...deps }),
-    ).rejects.toMatchObject({ exitCode: 5 });
-    expect(writeCalls.length).toBe(0);
-  });
-
-  it('non-ENOENT read failure (EACCES) on --dry-run → exit 5, not silent success', async () => {
-    const { fs: agentFs, seedFile } = makeMemFs();
-    const { deps } = makeCapture();
     const agentsAbs = path.resolve(CWD, TARGETS.codex.path);
     seedFile(agentsAbs, 'unreadable');
 
@@ -2475,8 +2281,14 @@ describe('codex --dry-run: composed-size precision + read-failure surfacing', ()
       p === agentsAbs ? Promise.reject(denied) : realRead(p);
 
     await expect(
-      runInstall({ ...BASE_OPTS_DRY, target: ['codex'] }, { cwd: CWD, fs: agentFs, ...deps }),
-    ).rejects.toMatchObject({ exitCode: 5 });
+      runInstall(
+        { ...BASE_OPTS, target: ['codex'], force: false },
+        { cwd: CWD, fs: agentFs, ...deps },
+      ),
+    ).rejects.toBe(denied);
+    expect(writeCalls.length).toBe(0);
+    expect(store.get(agentsAbs)).toBe('unreadable');
+    expect(capture.stdout).toEqual([]);
   });
 });
 
@@ -2494,7 +2306,6 @@ describe('runInstall — multi-skill: default install writes BOTH skills (own-fi
       {
         ...BASE_OPTS,
         output: 'json',
-        dryRun: false,
         skills: undefined,
         target: ['claude'],
         force: false,
@@ -2535,7 +2346,7 @@ describe('runInstall — multi-skill: default install writes BOTH skills (own-fi
     const { deps } = makeCapture();
 
     await runInstall(
-      { ...BASE_OPTS, dryRun: false, skills: undefined, target: ['claude'], force: false },
+      { ...BASE_OPTS, skills: undefined, target: ['claude'], force: false },
       { cwd: CWD, fs: agentFs, ...deps },
     );
 
@@ -2553,7 +2364,6 @@ describe('runInstall — multi-skill: default install writes BOTH skills (own-fi
       {
         ...BASE_OPTS,
         output: 'json',
-        dryRun: false,
         skills: undefined,
         target: ['claude'],
         force: false,
@@ -2576,7 +2386,6 @@ describe('runInstall — multi-skill: default install writes BOTH skills (own-fi
     await runInstall(
       {
         ...BASE_OPTS,
-        dryRun: false,
         output: 'text',
         skills: undefined,
         target: ['claude'],
@@ -2609,7 +2418,6 @@ describe('runInstall — multi-skill: default codex install aggregates BOTH skil
       {
         ...BASE_OPTS,
         output: 'json',
-        dryRun: false,
         skills: undefined,
         target: ['codex'],
         force: false,
@@ -2649,7 +2457,6 @@ describe('runInstall — multi-skill: default codex install aggregates BOTH skil
     await runInstall(
       {
         ...BASE_OPTS,
-        dryRun: false,
         skills: ['testsprite-verify'],
         target: ['codex'],
         force: false,
@@ -2675,7 +2482,6 @@ describe('runInstall — multi-skill: --skill subset installs only the named ski
       {
         ...BASE_OPTS,
         output: 'json',
-        dryRun: false,
         skills: ['testsprite-onboard'],
         target: ['claude'],
         force: false,
@@ -2707,7 +2513,6 @@ describe('runInstall — multi-skill: --skill subset installs only the named ski
       {
         ...BASE_OPTS,
         output: 'json',
-        dryRun: false,
         skills: ['testsprite-verify'],
         target: ['claude'],
         force: false,
@@ -2735,7 +2540,7 @@ describe('runInstall — multi-skill: unknown --skill exits 5', () => {
     let thrown: unknown;
     try {
       await runInstall(
-        { ...BASE_OPTS, dryRun: false, skills: ['bogus'], target: ['claude'], force: false },
+        { ...BASE_OPTS, skills: ['bogus'], target: ['claude'], force: false },
         { cwd: CWD, fs: agentFs, ...deps },
       );
     } catch (err) {
@@ -2753,18 +2558,17 @@ describe('runInstall — multi-skill: unknown --skill exits 5', () => {
     expect(writeCalls.length).toBe(0);
   });
 
-  it('unknown skill via createAgentCommand parseAsync → exit 5', async () => {
+  it('unknown skill via createSkillsCommand parseAsync → exit 5', async () => {
     const { fs: agentFs } = makeMemFs();
     const { deps } = makeCapture();
 
-    const command = createAgentCommand({ cwd: CWD, fs: agentFs, ...deps });
+    const command = createSkillsCommand({ cwd: CWD, fs: agentFs, ...deps });
     const parent = new (await import('commander')).Command('testsprite');
     parent.option('--output <mode>', 'output', 'text');
     parent.option('--profile <name>', 'profile', 'default');
     parent.option('--endpoint-url <url>');
     parent.option('--debug', 'debug', false);
     parent.option('--verbose', 'verbose', false);
-    parent.option('--dry-run', 'dry-run', false);
     parent.addCommand(command);
 
     let thrown: unknown;
@@ -2772,7 +2576,7 @@ describe('runInstall — multi-skill: unknown --skill exits 5', () => {
       await parent.parseAsync([
         'node',
         'ts',
-        'agent',
+        'skills',
         'install',
         '--target=claude',
         '--skill=bogus',
@@ -2800,7 +2604,6 @@ describe('runInstall — multi-skill: multi-target own-file with default skills'
       {
         ...BASE_OPTS,
         output: 'json',
-        dryRun: false,
         skills: undefined,
         target: ['claude', 'cursor'],
         force: false,
@@ -2854,15 +2657,14 @@ describe('runInstall — SKILLS registry / DEFAULT_SKILLS contract', () => {
 });
 
 // ---------------------------------------------------------------------------
-// runStatus — `agent status` (issue #123)
+// runStatus — `skills status` (issue #123)
 // ---------------------------------------------------------------------------
 
-describe('runStatus — agent status (issue #123)', () => {
+describe('runStatus — skills status (issue #123)', () => {
   const statusOpts = {
     profile: 'default' as const,
     output: 'json' as const,
     debug: false,
-    dryRun: false,
   };
 
   /** Run status against the given fs and return the printed rows. */
@@ -2896,7 +2698,6 @@ describe('runStatus — agent status (issue #123)', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: Object.keys(TARGETS) as AgentTarget[],
         skills: [...DEFAULT_SKILLS],
         force: false,
@@ -2994,7 +2795,7 @@ describe('runStatus — agent status (issue #123)', () => {
     },
   );
 
-  // `agent status`'s error line sends the user to `agent install --force`. On a
+  // `skills status`'s error line sends the user to `skills install --force`. On a
   // compact target that used to be a dead end — install saw the file as
   // current and skipped it, status still said stale — so pin that the remedy
   // now clears the state it is printed for.
@@ -3022,7 +2823,6 @@ describe('runStatus — agent status (issue #123)', () => {
           profile: 'default',
           output: 'text',
           debug: false,
-          dryRun: false,
           target: [target],
           skills: [skill],
           force: false,
@@ -3059,7 +2859,6 @@ describe('runStatus — agent status (issue #123)', () => {
         profile: 'default',
         output: 'text',
         debug: false,
-        dryRun: false,
         target: ['windsurf'],
         skills: [...DEFAULT_SKILLS],
         force: true,

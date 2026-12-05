@@ -1,8 +1,6 @@
 /**
- * The CLI talks to a single facade rooted under `/api/cli/v1`. Users
- * configure the endpoint as a host (e.g., `https://api.testsprite.com`);
- * the CLI prepends the facade path internally so we never store the path
- * in the credentials file.
+ * The CLI talks to one facade rooted under `/api/cli/v1`. The path is added
+ * here, once, so nothing else in the CLI spells it.
  */
 export const FACADE_PATH = '/api/cli/v1';
 

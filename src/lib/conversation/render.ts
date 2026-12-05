@@ -148,7 +148,7 @@ export function renderConversation(
     lines.push('', ...renderProposal(conversation.proposal, options.steps ?? false));
   }
   lines.push('', ...renderNext(options.next ?? nextSteps(conversation)));
-  lines.push(`  ${'Open in the portal'.padEnd(NEXT_WIDTH)}${terminalSafeLine(conversation.url)}`);
+  lines.push(`  ${'portalUrl'.padEnd(NEXT_WIDTH)}${terminalSafeLine(conversation.portalUrl)}`);
   return lines.join('\n');
 }
 

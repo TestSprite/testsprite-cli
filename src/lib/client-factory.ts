@@ -1,13 +1,6 @@
 /**
- * Shared `HttpClient` factory used by every M2 command. Two reasons for
- * the extraction:
- *
- *  1. Three command files (`auth`, `project`, `test`) had byte-equivalent
- *    `makeClient` helpers — drift between them would silently change
- *    behavior depending on which command you called.
- *  2. P6's `--dry-run` branch needs to bypass `loadConfig` (so it works
- *    with no `~/.testsprite/credentials`) and substitute a canned-fetch
- *    impl. Doing that once here is safer than three near-copies.
+ * Shared `HttpClient` factory used by every command: one place resolves the
+ * profile, endpoint and key, so no command can drift from another.
  *
  * The factory is intentionally narrow: it only takes the HTTP-relevant
  * deps. Per-command deps (auth's `prompt`, test's `createTunnelClient`) stay
@@ -27,7 +20,6 @@ import {
 } from './http.js';
 import { globalShutdown, type ShutdownHandle } from './interrupt.js';
 import { resolveOutputMode, type OutputMode } from './output.js';
-import { createDryRunFetch, withDryRunBannerOnce } from './dry-run/fetch.js';
 import { redactDeep } from './redact.js';
 import { noteServerVersion } from './version-notice.js';
 import { VERSION } from '../version.js';
@@ -44,17 +36,6 @@ export interface CommonOptions {
    * Sits between the default (silent retries) and `--debug` (full trace).
    */
   verbose?: boolean;
-  /**
-   * When true: skip credential read, skip the network, return canned
-   * samples per `src/lib/dry-run/samples.ts`. The CLI binary still
-   * runs all argument validation, output formatting, and exit-code
-   * mapping, so dry-run output is byte-identical to a real success
-   * response (modulo the data values being canned).
-   *
-   * Optional so legacy call sites (P1–P5 tests) don't need to pass
-   * `false` everywhere — undefined is treated as `false`.
-   */
-  dryRun?: boolean;
   /**
    * Per-request wall-clock timeout in milliseconds. Applied to every
    * outgoing fetch call. Defaults to {@link REQUEST_TIMEOUT_DEFAULT_MS}
@@ -107,36 +88,6 @@ export interface ClientFactoryDeps {
 export const API_KEY_PREFIXES = ['sk-user-', 'sk-member-', 'tsp_'] as const;
 
 /**
- * The fake API key used in dry-run. Never sent — the dry-run fetch
- * impl ignores headers and returns a canned sample. Documented in the
- * runbook so secret-scanners don't flag it as a leak.
- */
-export const DRY_RUN_API_KEY = 'sk-user-DRY-RUN';
-
-const DRY_RUN_DEFAULT_ENDPOINT = 'https://api.testsprite.com';
-
-/** Stable banner text. Snapshot tests assert on this string. */
-export const DRY_RUN_BANNER = '[dry-run] sample response — not from the server';
-
-/**
- * Emit the dry-run banner to stderr. Idempotent per process — the
- * banner prints only on the first call so scripts that run several
- * commands sequentially under one shell don't drown in repeats. The
- * gate is reset by {@link resetDryRunBannerForTesting} for unit tests.
- */
-let bannerEmitted = false;
-
-export function emitDryRunBanner(stderr: (line: string) => void): void {
-  if (bannerEmitted) return;
-  bannerEmitted = true;
-  stderr(DRY_RUN_BANNER);
-}
-
-export function resetDryRunBannerForTesting(): void {
-  bannerEmitted = false;
-}
-
-/**
  * Resolve per-request timeout in milliseconds.
  *
  * Precedence: `--request-timeout` flag (already converted to ms by the caller)
@@ -181,7 +132,8 @@ function clampRequestTimeout(ms: number): number {
  *
  * Unlike the `--target-url` guard in `target-url.ts`, this deliberately does
  * NOT reject localhost or private addresses: the API endpoint legitimately
- * points at a self-hosted, local-dev, or mock backend on a private host. It
+ * points at a non-production, local-dev or mock backend of TestSprite's own,
+ * on a private host. It
  * only catches a malformed value (unparseable, or a non-http(s) scheme) so the
  * operator gets a fast, actionable VALIDATION_ERROR (exit 5) instead of an
  * opaque `Invalid URL` (exit 1, a raw `new URL()` throw) or a misleading
@@ -296,7 +248,7 @@ export function parseRequestTimeoutFlag(raw: string | undefined): number | undef
 
 /**
  * The global flags as a command reads them (`--profile`, `--output`,
- * `--dry-run`, `--endpoint-url`, `--debug`, `--verbose`, `--request-timeout`).
+ * `--endpoint-url`, `--debug`, `--verbose`, `--request-timeout`).
  * An invalid `--output` or `--request-timeout` is a validation error (exit 5),
  * never a silent fall-back.
  */
@@ -307,7 +259,6 @@ export function resolveCommonOptions(command: Command, env?: NodeJS.ProcessEnv):
   return {
     profile: resolveProfileName(globals.profile, env),
     output: resolveOutputMode(globals.output),
-    dryRun: globals.dryRun ?? false,
     endpointUrl: globals.endpointUrl,
     debug: globals.debug ?? false,
     verbose: globals.verbose ?? false,
@@ -355,33 +306,6 @@ function resolveHttpClientOptions(opts: CommonOptions, deps: ClientFactoryDeps):
   const env = deps.env ?? process.env;
   const requestTimeoutMs = resolveRequestTimeoutMs(opts, env);
 
-  if (opts.dryRun) {
-    const dryRunEndpoint = opts.endpointUrl ?? DRY_RUN_DEFAULT_ENDPOINT;
-    // Validate even under --dry-run so a typo in --endpoint-url is caught
-    // offline (no creds, no network). A rejected endpoint throws here, before
-    // any dry-run response is produced, so no banner is announced first.
-    assertValidEndpointUrl(dryRunEndpoint);
-    // The banner is emitted lazily the first time a dry-run request
-    // actually returns a canned sample (via the fetch wrapper below),
-    // not at client construction — so a command that fails local
-    // validation after building the client never announces a "sample
-    // response" it will not produce. The wrapper applies to the injected
-    // test fetch too, so it behaves the same way.
-    const baseFetch = deps.fetchImpl ?? createDryRunFetch();
-    const fetchImpl = withDryRunBannerOnce(baseFetch, () => emitDryRunBanner(stderr));
-    return {
-      baseUrl: facadeBaseUrl(dryRunEndpoint),
-      apiKey: DRY_RUN_API_KEY,
-      fetchImpl,
-      onDebug: opts.debug ? (event: DebugEvent) => stderr(formatDryRunDebug(event)) : undefined,
-      onTransition: opts.verbose ? verboseWriter(stderr) : undefined,
-      env,
-      requestTimeoutMs,
-      shutdownSignal: deps.shutdownSignal ?? globalShutdown.signal,
-      shutdown: deps.shutdown ?? globalShutdown,
-    };
-  }
-
   const credentialsPath = deps.credentialsPath ?? defaultCredentialsPath();
   const config =
     deps.config ??
@@ -404,7 +328,7 @@ function resolveHttpClientOptions(opts: CommonOptions, deps: ClientFactoryDeps):
     onDebug: opts.debug ? (event: DebugEvent) => stderr(formatDebug(event)) : undefined,
     onTransition: opts.verbose ? verboseWriter(stderr) : undefined,
     // Warn once if the backend advertises a minimum supported version above
-    // this binary's. Gating (opt-out env, TTY, output mode, dry-run) lives in
+    // this binary's. Gating (opt-out env, TTY, output mode) lives in
     // noteServerVersion; the client just forwards the observed headers.
     onServerVersion: info =>
       noteServerVersion(info, {
@@ -412,7 +336,6 @@ function resolveHttpClientOptions(opts: CommonOptions, deps: ClientFactoryDeps):
         env,
         isTTY: process.stderr.isTTY === true,
         outputMode: opts.output,
-        dryRun: opts.dryRun,
         stderr,
       }),
     env,
@@ -433,8 +356,4 @@ function resolveHttpClientOptions(opts: CommonOptions, deps: ClientFactoryDeps):
  */
 export function formatDebug(event: DebugEvent): string {
   return `[debug ${new Date().toISOString()}] ${jsonForTerminal(redactDeep(event))}`;
-}
-
-export function formatDryRunDebug(event: DebugEvent): string {
-  return `[debug ${new Date().toISOString()}] ${jsonForTerminal(redactDeep({ ...event, mode: 'dry-run' }))}`;
 }

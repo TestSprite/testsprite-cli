@@ -1,6 +1,7 @@
 import { projectRun, runListing } from '../test/helpers/project-run.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as InterruptModule from './lib/interrupt.js';
+import type * as LocalTargetModule from './lib/local-target.js';
 import type * as TunnelClientModule from './vendor/tunnel-client/index.js';
 import { resultLine } from '../test/helpers/result-list.js';
 
@@ -13,6 +14,12 @@ vi.mock('./lib/interrupt.js', async importOriginal => ({
   // The real backstop arms a process-wide exit timer that would fire into
   // later tests on a slow runner; the test that covers it opts back in.
   armInterruptExitBackstop: vi.fn(),
+}));
+// The app of a local environment is up: its port check passes without dialling.
+vi.mock('./lib/local-target.js', async importOriginal => ({
+  ...(await importOriginal<typeof LocalTargetModule>()),
+  assertLocalPortListening: vi.fn(async () => {}),
+  storedLocalTargetWarning: vi.fn(async () => undefined),
 }));
 vi.mock('./lib/proxy.js', () => ({
   maybeInstallProxyAgent: vi.fn(),
@@ -211,7 +218,6 @@ describe('backend local unsupported rendering', () => {
         'test_backend',
         '--tunnel-client',
         'borrowed-client',
-        '--skip-preflight',
         '--output',
         output,
       ];
@@ -294,16 +300,7 @@ describe('a project with no tests on a local environment, through the entry poin
           );
         }),
       );
-      process.argv = [
-        'node',
-        'testsprite',
-        'run',
-        '--project',
-        'project_empty',
-        '--env',
-        'local',
-        '--skip-preflight',
-      ];
+      process.argv = ['node', 'testsprite', 'run', '--project', 'project_empty', '--env', 'local'];
       await import('./index.js');
       expect(process.exitCode).toBe(5);
       expect(stderr).toContain(
@@ -426,18 +423,18 @@ describe('local telemetry through the entry point', () => {
         'project',
         'env',
         'create',
+        '--project',
         'project_local',
         '--name',
         'local',
-        '--local',
-        '5173',
-        '--skip-preflight',
+        '--url',
+        'http://localhost:5173',
       ],
       command: 'project env create',
       outcome: 'success',
       exitCode: 0,
     },
-  ])('records explicit --local for $command ($outcome)', async scenario => {
+  ])('records a loopback --url for $command ($outcome)', async scenario => {
     vi.stubEnv('TESTSPRITE_NO_TELEMETRY', '0');
     vi.stubEnv('DO_NOT_TRACK', '0');
     const events: unknown[] = [];
@@ -461,10 +458,7 @@ describe('local telemetry through the entry point', () => {
                 name: 'local',
                 url: 'http://localhost:5173',
                 isDefault: true,
-                authMode: 'public',
-                hasCredentials: false,
-                username: null,
-                enableOtp: false,
+                signIn: { mode: 'public', username: null },
                 updatedAt: '2026-10-01T00:00:00Z',
               },
               created: true,
@@ -586,15 +580,7 @@ describe('local telemetry through the entry point', () => {
         throw new Error(`Unexpected request: ${method} ${path}`);
       }),
     );
-    process.argv = [
-      'node',
-      'testsprite',
-      'run',
-      'test_auto',
-      '--skip-preflight',
-      '--output',
-      'json',
-    ];
+    process.argv = ['node', 'testsprite', 'run', 'test_auto', '--output', 'json'];
     try {
       await import('./index.js');
       expect(process.exitCode ?? 0).toBe(0);
@@ -752,7 +738,6 @@ describe('errorOrigin telemetry — server counterpart', () => {
       'test_backend',
       '--tunnel-client',
       'borrowed-client',
-      '--skip-preflight',
       '--output',
       'json',
     ];

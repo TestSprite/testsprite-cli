@@ -1,64 +1,5 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`--help snapshots > agent 1`] = `
-"Usage: testsprite agent [options] [command]
-
-Install TestSprite guidance into coding-agent config (Claude Code, Cursor,
-Cline, Antigravity, Kiro, Windsurf, Copilot, Codex)
-
-Options:
-  -h, --help                      display help for command
-
-Commands:
-  install [options] [targets...]  Write the TestSprite agent skills into a
-                                  project
-  list                            List installable agent targets and skills
-  status [options]                Check installed skill files against this CLI
-                                  version
-  help [command]                  display help for command
-"
-`;
-
-exports[`--help snapshots > agent install 1`] = `
-"Usage: testsprite agent install [options] [targets...]
-
-Write the TestSprite agent skills (verification loop + first-run onboarding)
-into a project for a coding agent. Targets may be positional (\`agent install
-cursor codex\`) and/or via --target; they are merged.
-
-Options:
-  --target <t>    Agent target(s): claude, cursor, cline, antigravity, kiro,
-                  windsurf, copilot, codex (comma-separated or repeated).
-                  Merged with any positional target(s). (default: [])
-  --skill <name>  Skill(s) to install: testsprite-verify, testsprite-onboard,
-                  testsprite-ci (comma-separated or repeated; default: all)
-                  (default: [])
-  --dir <path>    Project root to write into (default: cwd)
-  --force         For own-file targets: overwrite existing file (a .bak backup
-                  is kept). For codex (managed-section): replaces the section
-                  unconditionally; user content outside the section is never
-                  destroyed.
-  -h, --help      display help for command
-
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
-  testsprite --help
-"
-`;
-
-exports[`--help snapshots > agent list 1`] = `
-"Usage: testsprite agent list [options]
-
-List the agent targets and skills this CLI can install and where each lands
-(run \`testsprite agent status\` to see what is installed here)
-
-Options:
-  -h, --help  display help for command
-
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
-  testsprite --help
-"
-`;
-
 exports[`--help snapshots > apply 1`] = `
 "Usage: testsprite apply [options]
 
@@ -105,7 +46,7 @@ Exit codes:
   7   still working at --timeout; follow it with \`testsprite status --wait\`
   13  the agent is not enabled for this account
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -116,12 +57,13 @@ exports[`--help snapshots > auth 1`] = `
 Manage TestSprite credentials
 
 Options:
-  -h, --help      display help for command
+  -h, --help        display help for command
 
 Commands:
-  status          Show the active profile and its credentials
-  remove          Remove the stored API key for the active profile
-  help [command]  display help for command
+  status            Show the active profile and its credentials
+  remove [options]  Remove the stored API key for the active profile (requires
+                    --confirm)
+  help [command]    display help for command
 
 To add credentials, run: testsprite setup
 "
@@ -172,7 +114,7 @@ Options:
                        omitted)
   -h, --help           display help for command
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -210,8 +152,6 @@ Options:
                                    build exits 0 with a notice
   --status-timeout <s>             max seconds --wait-for-status waits (1-3600;
                                    default 900)
-  --skip-preflight                 skip the pre-charge reachability probe for
-                                   --target-url (default: false)
   --timeout <s>                    max seconds to wait for results (1-3600)
                                    (default: "600")
   --execution-report-timeout <s>   max seconds to wait for the execution report
@@ -221,7 +161,6 @@ Options:
                                    table; read and write no execution report
   --max-concurrency <n>            maximum concurrent polls (1-100) (default:
                                    "50")
-  --idempotency-key <key>          idempotency key for the batch dispatch
   --fail-on-skipped                fail if any requested test was not run
                                    (default: warn)
   --allow-empty                    allow zero dispatched tests (default: exit
@@ -236,6 +175,11 @@ Options:
                                    junit)
   --report-suite-name <name>       JUnit suite name (default:
                                    testsprite:<projectId>)
+  --dry-run                        Report what the run would start (tests, the
+                                   environment it would use or create, target
+                                   URL, tests held by another run, estimated
+                                   credits) and start nothing: no run, no
+                                   charge, no files written
   -h, --help                       display help for command
 
 Always waits for results. Failed tests and timeouts fail the gate.
@@ -263,7 +207,7 @@ too; outside one, with --env, they use that environment's own URL. PR comments a
 yet supported.
 
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -283,7 +227,7 @@ Options:
                        folder)
   -h, --help           display help for command
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -326,7 +270,7 @@ Exit codes:
   7   still working at --timeout; follow it with \`testsprite status --wait\`
   13  the agent is not enabled for this account
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -368,19 +312,17 @@ Options:
                                prefer as locators, highest priority first (e.g.
                                data-element,data-testid). Unique values are
                                exported as page.locator('[attr="…"]').
-  --idempotency-key <token>    opaque idempotency token. Defaults to a UUIDv4
-                               minted per invocation.
   -h, --help                   display help for command
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
 
 exports[`--help snapshots > project env create 1`] = `
-"Usage: testsprite project env create [options] <project-id>
+"Usage: testsprite project env create [options]
 
-Create an environment (--name and --url are required; --local <port> is shorthand for --url http://localhost:<port>).
+Create an environment (--name and --url are required; a loopback http URL with a port names an app on this machine).
 Exit codes:
   0  success
   3  auth error
@@ -394,14 +336,12 @@ Exit codes:
   14 client too old
 
 Options:
+  --project <id>                 project id (default: TESTSPRITE_PROJECT_ID,
+                                 else the one last used in this folder)
   --name <name>                  environment name, unique within the project
                                  (required)
   --url <url>                    address runs open (public http/https, or a
                                  loopback http origin with an explicit port)
-  --local <port>                 shorthand for --url http://localhost:<port>
-                                 (1-65535; excludes --url; frontend only)
-  --skip-preflight               skip the local TCP listener check before
-                                 creating
   --username <user>              test-account username the browser logs in with
   --password <pw>                test-account password (prefer --password-file,
                                  exclusive)
@@ -437,8 +377,6 @@ Options:
                                  below)
   --set-default                  make this the project's default environment
                                  (default: false)
-  --idempotency-key <token>      opaque idempotency token. Defaults to a UUIDv4
-                                 minted per invocation.
   -h, --help                     display help for command
 
 API sign-in (backend projects): what runs sign in to the API with, kept on the environment as the
@@ -457,13 +395,13 @@ needs which header is decided in the Portal.
 For Basic auth, supply username:password or its base64 encoding.
 
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
 
 exports[`--help snapshots > project env update 1`] = `
-"Usage: testsprite project env update [options] <project-id> <name>
+"Usage: testsprite project env update [options] <name>
 
 Change an environment's URL, credentials, custom variables, name or (backend projects) API sign-in; a frontend sign-in mode changes in the Portal.
 Exit codes:
@@ -474,40 +412,36 @@ Exit codes:
   6  conflict (name already exists) / precondition (credentials or a local address on an SSO or OTP environment; change its sign-in in the Portal)
 
 Options:
-  --url <url>                new address runs open (public http/https, or a
-                             loopback http origin with an explicit port)
-  --local <port>             shorthand for --url http://localhost:<port>
-                             (1-65535; excludes --url)
-  --skip-preflight           skip the local TCP listener check before the
-                             update
-  --username <user>          new test-account username
-  --password <pw>            new test-account password (prefer --password-file,
-                             exclusive)
-  --password-file <path>     read the new password from a file
-  --clear-credentials        remove stored username and password; disable
-                             account login
-  --var <KEY=VALUE>          merge a custom variable (repeatable; max 50, 4096
-                             bytes each, key [A-Za-z_][A-Za-z0-9_]*, reserved
-                             names like url/username/password rejected); shown
-                             in plain text by \`env get\`, not for secrets
-                             (default: [])
-  --rename <new-name>        rename the environment (runs keep referring to it
-                             by the new name)
-  --auth <type>              backend projects: how runs sign in to the API —
-                             none, bearer, basic or apikey; replaces a sign-in
-  --credential <value>       backend projects: static credential value (prefer
-                             --credential-file, exclusive)
-  --credential-file <path>   backend projects: read the static credential from
-                             a file
-  --header <"Name: value">   backend projects: an extra request header
-                             (repeatable; replaces the stored set)
-  --header-file <path>       backend projects: extra request headers, one
-                             "Name: value" per line (for secret values)
-  --auto-auth-file <path>    backend projects: JSON sign-in that refreshes the
-                             credential; replaces a static one (see below)
-  --idempotency-key <token>  opaque idempotency token. Defaults to a UUIDv4
-                             minted per invocation.
-  -h, --help                 display help for command
+  --project <id>            project id (default: TESTSPRITE_PROJECT_ID, else
+                            the one last used in this folder)
+  --url <url>               new address runs open (public http/https, or a
+                            loopback http origin with an explicit port)
+  --username <user>         new test-account username
+  --password <pw>           new test-account password (prefer --password-file,
+                            exclusive)
+  --password-file <path>    read the new password from a file
+  --clear-credentials       remove stored username and password; disable
+                            account login
+  --var <KEY=VALUE>         merge a custom variable (repeatable; max 50, 4096
+                            bytes each, key [A-Za-z_][A-Za-z0-9_]*, reserved
+                            names like url/username/password rejected); shown
+                            in plain text by \`env get\`, not for secrets
+                            (default: [])
+  --rename <new-name>       rename the environment (runs keep referring to it
+                            by the new name)
+  --auth <type>             backend projects: how runs sign in to the API —
+                            none, bearer, basic or apikey; replaces a sign-in
+  --credential <value>      backend projects: static credential value (prefer
+                            --credential-file, exclusive)
+  --credential-file <path>  backend projects: read the static credential from a
+                            file
+  --header <"Name: value">  backend projects: an extra request header
+                            (repeatable; replaces the stored set)
+  --header-file <path>      backend projects: extra request headers, one "Name:
+                            value" per line (for secret values)
+  --auto-auth-file <path>   backend projects: JSON sign-in that refreshes the
+                            credential; replaces a static one (see below)
+  -h, --help                display help for command
 
 API sign-in (backend projects): what runs sign in to the API with, kept on the environment as the
 project's agent reads it. --auth none|bearer|basic|apikey with --credential-file; --header "Name: value"
@@ -525,7 +459,7 @@ needs which header is decided in the Portal.
 For Basic auth, supply username:password or its base64 encoding.
 
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -538,7 +472,7 @@ Get a project by id
 Options:
   -h, --help  display help for command
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -566,7 +500,7 @@ Options:
   --no-header               suppress the text table header row
   -h, --help                display help for command
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -586,11 +520,9 @@ Options:
                                list
   --clear-test-id-attributes   remove the test-id attribute list (engine falls
                                back to data-testid) (default: false)
-  --idempotency-key <token>    opaque idempotency token. Defaults to a UUIDv4
-                               minted per invocation.
   -h, --help                   display help for command
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -626,7 +558,7 @@ Exit codes:
   7   still working at --timeout; follow it with \`testsprite status --wait\`
   13  the agent is not enabled for this account
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -662,7 +594,7 @@ Exit codes:
   7   still working at --timeout; follow it with \`testsprite status --wait\`
   13  the agent is not enabled for this account
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -711,7 +643,7 @@ Options:
                  (every step when none failed)
   -h, --help     display help for command
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -742,7 +674,7 @@ Options:
   --limit <n>       with --test: how many results (1-100, default 20)
   -h, --help        display help for command
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -767,7 +699,8 @@ Exit codes:
      With a local environment, the tunnel closed with this command
      and run wait cannot reopen it: follow the printed next step. If its
      cancellation was skipped, the run can still finish, but steps that need
-     your machine can fail. Otherwise retry the command
+     your machine can fail. Otherwise the launch may have started: check
+     the project's runs before you run this again
  11  rate limited — honor Retry-After
  12  insufficient credits (non-retriable; top up)
  13  feature gated / workspace paused
@@ -779,27 +712,27 @@ On failure/blocked/cancelled, read the result: testsprite result get <result-id>
 (add --out <dir> to download its evidence). <run-id> is the execution, printed as runId;
 <result-id> is one test's part of it, printed as resultId.
 
-Ctrl-C during an ordinary --wait detaches; an owned tunnel cancels unfinished runs by default.
+Ctrl-C during an ordinary --wait detaches; an owned tunnel cancels unfinished runs.
 Stop a detached run with: testsprite run cancel <run-id>
 Dev servers can take a minute per page through a tunnel; prefer a built server (npm run build, then start).
 
 Options:
-  --skip-preflight            skip the check that a local environment's app is
-                              listening before its tunnel opens (default:
-                              false)
+  --dry-run                   Report what the run would start (tests, with the
+                              dependencies the server adds; blocked and held
+                              tests; environment and target URL; whether a
+                              tunnel opens; estimated credits) and start
+                              nothing: no run, no charge, no tunnel, no files
+                              written
   --tunnel-client <id>        for a local environment, attach to a tunnel
                               already running under \`testsprite tunnel start\`
                               (use the id it prints) instead of opening one;
                               that process keeps the tunnel open afterwards.
-  --no-cancel-on-interrupt    with a tunnel, do not auto-cancel runs when an
-                              owned tunnel closes or a borrowed tunnel's owner
-                              disappears
   --env <name>                run against the named project environment — its
                               credentials, auto-auth and OTP settings (see
-                              \`testsprite project env list <project-id>\`); a
-                              loopback one opens a tunnel. Default: the
-                              project's default environment. Also applies to
-                              whole-project runs.
+                              \`testsprite project env list --project
+                              <project-id>\`); a loopback one opens a tunnel.
+                              Default: the project's default environment. Also
+                              applies to whole-project runs.
   --wait                      poll until terminal status or --timeout elapses
                               (default: false)
   --no-wait                   detach without opening an automatic environment
@@ -807,9 +740,6 @@ Options:
   --timeout <s>               with --wait, one shared deadline for all
                               executions (1–3600 seconds; default 600, or 1200
                               through a tunnel)
-  --idempotency-key <key>     opaque key for safe retries (1–256 chars);
-                              unchanged for one project, with stable
-                              project-specific suffixes for several projects
   --project <id>              run the whole project (overrides
                               TESTSPRITE_PROJECT_ID); excludes named test IDs
                               and --testlist
@@ -874,7 +804,7 @@ Queueing and limits:
   - Server rate limits retain their error details and Retry-After policy.
   - --max-concurrency is a server limit per execution, never a shared client budget.
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -912,7 +842,7 @@ Arguments:
 Options:
   -h, --help  display help for command
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -947,7 +877,66 @@ Options:
   --timeout <s>  shared seconds to wait for executions (1–3600, default 600)
   -h, --help     display help for command
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
+  testsprite --help
+"
+`;
+
+exports[`--help snapshots > skills 1`] = `
+"Usage: testsprite skills [options] [command]
+
+Install TestSprite guidance into coding-agent config (Claude Code, Cursor,
+Cline, Antigravity, Kiro, Windsurf, Copilot, Codex)
+
+Options:
+  -h, --help                      display help for command
+
+Commands:
+  install [options] [targets...]  Write the TestSprite agent skills into a
+                                  project
+  list                            List installable agent targets and skills
+  status [options]                Check installed skill files against this CLI
+                                  version
+  help [command]                  display help for command
+"
+`;
+
+exports[`--help snapshots > skills install 1`] = `
+"Usage: testsprite skills install [options] [targets...]
+
+Write the TestSprite agent skills (verification loop + first-run onboarding)
+into a project for a coding agent. Targets may be positional (\`skills install
+cursor codex\`) and/or via --target; they are merged.
+
+Options:
+  --target <t>    Agent target(s): claude, cursor, cline, antigravity, kiro,
+                  windsurf, copilot, codex (comma-separated or repeated).
+                  Merged with any positional target(s). (default: [])
+  --skill <name>  Skill(s) to install: testsprite-verify, testsprite-onboard,
+                  testsprite-ci (comma-separated or repeated; default: all)
+                  (default: [])
+  --dir <path>    Project root to write into (default: cwd)
+  --force         For own-file targets: overwrite existing file (a .bak backup
+                  is kept). For codex (managed-section): replaces the section
+                  unconditionally; user content outside the section is never
+                  destroyed.
+  -h, --help      display help for command
+
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
+  testsprite --help
+"
+`;
+
+exports[`--help snapshots > skills list 1`] = `
+"Usage: testsprite skills list [options]
+
+List the agent targets and skills this CLI can install and where each lands
+(run \`testsprite skills status\` to see what is installed here)
+
+Options:
+  -h, --help  display help for command
+
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -975,7 +964,7 @@ Exit codes:
   7   still working at --timeout; follow it with \`testsprite status --wait\`
   13  the agent is not enabled for this account
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -990,7 +979,7 @@ Options:
                        folder)
   -h, --help           display help for command
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -1018,7 +1007,7 @@ Get a test by id
 Options:
   -h, --help  display help for command
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -1029,8 +1018,8 @@ exports[`--help snapshots > test list 1`] = `
 List tests in a project
 
 Options:
-  --project <id>            project id (required unless TESTSPRITE_PROJECT_ID
-                            is set)
+  --project <id>            project id (default: TESTSPRITE_PROJECT_ID, else
+                            the one last used in this folder)
   --type <type>             filter by test type (frontend|backend)
   --page-size <n>           fetch ONE page of N items (1-100) and print the
                             next token (default: follow every page; --max-items
@@ -1043,7 +1032,7 @@ Options:
   --no-header               suppress the text table header row
   -h, --help                display help for command
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -1054,17 +1043,18 @@ exports[`--help snapshots > testlist 1`] = `
 Manage test lists (groups of tests)
 
 Options:
-  -h, --help                               display help for command
+  -h, --help                     display help for command
 
 Commands:
-  list [options]                           List test lists visible to the API key
-  get <list-id>                            Get a test list with its cases
-  create [options]                         Create a test list
-  update [options] <list-id>               Update a test list (name and/or environments)
-  delete [options] <list-id>               Delete a test list and its schedules (requires --confirm)
-  add [options] <list-id> <test-id...>     Add one or more tests to a test list
-  remove [options] <list-id> <test-id...>  Remove one or more tests from a test list
-  help [command]                           display help for command
+  list [options]                 List test lists visible to the API key
+  get <list-id>                  Get a test list with its cases
+  create [options]               Create a test list
+  update [options] <list-id>     Update a test list (name and/or environments)
+  delete [options] <list-id>     Delete a test list and its schedules (requires
+                                 --confirm)
+  add <list-id> <test-id...>     Add one or more tests to a test list
+  remove <list-id> <test-id...>  Remove one or more tests from a test list
+  help [command]                 display help for command
 "
 `;
 
@@ -1074,10 +1064,9 @@ exports[`--help snapshots > testlist add 1`] = `
 Add one or more tests to a test list
 
 Options:
-  --idempotency-key <key>  caller-supplied idempotency key (1-256 chars)
-  -h, --help               display help for command
+  -h, --help  display help for command
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -1091,10 +1080,9 @@ Options:
   --name <name>                  test-list name (required)
   --project-env <projectId:env>  project+environment pair the list runs against
                                  (repeatable) (default: [])
-  --idempotency-key <key>        caller-supplied idempotency key (1-256 chars)
   -h, --help                     display help for command
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -1105,12 +1093,12 @@ exports[`--help snapshots > testlist delete 1`] = `
 Delete a test list and its schedules (requires --confirm)
 
 Options:
-  --confirm                confirm the destructive delete (required unless
-                           --dry-run)
-  --idempotency-key <key>  caller-supplied idempotency key (1-256 chars)
-  -h, --help               display help for command
+  --confirm   confirm the destructive delete (required unless --dry-run)
+  --dry-run   List the schedules that would be deleted with the list, and
+              delete nothing
+  -h, --help  display help for command
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -1123,7 +1111,7 @@ Get a test list with its cases
 Options:
   -h, --help  display help for command
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -1138,7 +1126,7 @@ Options:
   --no-header       suppress the text table header row
   -h, --help        display help for command
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -1149,10 +1137,9 @@ exports[`--help snapshots > testlist remove 1`] = `
 Remove one or more tests from a test list
 
 Options:
-  --idempotency-key <key>  caller-supplied idempotency key (1-256 chars)
-  -h, --help               display help for command
+  -h, --help  display help for command
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -1167,10 +1154,9 @@ Options:
   --project-env <projectId:env>  replace the env mapping with these pairs
                                  (repeatable) (default: [])
   --clear-project-env            remove all environment mappings from the list
-  --idempotency-key <key>        caller-supplied idempotency key (1-256 chars)
   -h, --help                     display help for command
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -1188,13 +1174,6 @@ Options:
                                 to stderr (lighter than --debug)
   --debug                       Print HTTP method/path, request id, latency,
                                 retry decisions to stderr
-  --dry-run                     Skip the network and credentials; emit a canned
-                                sample matching the OpenAPI contract.
-                                Exception: run launches (\`run --project\`, \`run
-                                <test-id...>\`, \`run --testlist\`) with
-                                credentials and no explicit target may make
-                                read-only GETs to preview an automatic tunnel
-                                target; nothing is created or started.
   --request-timeout <seconds>   Per-request timeout in seconds (default 120;
                                 range 1–600, values outside are clamped). Does
                                 not affect the --timeout polling ceiling for
@@ -1228,7 +1207,7 @@ Commands:
   schedule                      Manage schedules
   tunnel                        Open a tunnel so TestSprite can reach an app on
                                 this machine
-  agent                         Install TestSprite guidance into coding-agent
+  skills                        Install TestSprite guidance into coding-agent
                                 config
   usage|credits                 Show credit balance and plan info
   doctor                        Diagnose CLI setup: credentials, connectivity,
@@ -1288,7 +1267,7 @@ Exit codes:
  10  could not reach TestSprite
 
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -1317,7 +1296,7 @@ Exit codes:
  11  rate limited, or too many tunnels are already open for this account
 
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -1341,7 +1320,7 @@ Exit codes:
  10  could not reach TestSprite to ask
 
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;
@@ -1360,8 +1339,7 @@ Options:
 Stopping one that is already gone succeeds. Revoking the credential
 also makes a running \`tunnel start\` exit within ~15 s.
 A run that automatically opened this tunnel loses access to its environment when you stop it.
-Stopping all requires --confirm and also revokes tunnels used by other terminals and CI jobs;
---dry-run previews sample ids without it.
+Stopping all requires --confirm and also revokes tunnels used by other terminals and CI jobs.
 
 Exit codes:
   0  stopped (or already absent), including an empty --all result
@@ -1372,7 +1350,7 @@ Exit codes:
  10  could not reach TestSprite
 
 
-Global options (--dry-run, --output, --profile, --request-timeout, --verbose, --debug):
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
 "
 `;

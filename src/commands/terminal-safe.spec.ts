@@ -21,8 +21,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { findSample } from '../lib/dry-run/samples.js';
+import { findSample } from '../../test/helpers/api-samples.js';
 import type * as InterruptModule from '../lib/interrupt.js';
+import type * as LocalTargetModule from '../lib/local-target.js';
 import type * as PromptModule from '../lib/prompt.js';
 import type * as TunnelClientModule from '../vendor/tunnel-client/index.js';
 import { resultLine } from '../../test/helpers/result-list.js';
@@ -32,6 +33,11 @@ vi.mock('../lib/interrupt.js', async importOriginal => ({
   installSignalHandlers: vi.fn(),
   installBrokenPipeGuard: vi.fn(),
   armInterruptExitBackstop: vi.fn(),
+}));
+// The app of a local environment is up: its port check passes without dialling.
+vi.mock('../lib/local-target.js', async importOriginal => ({
+  ...(await importOriginal<typeof LocalTargetModule>()),
+  assertLocalPortListening: vi.fn(async () => {}),
 }));
 vi.mock('../lib/proxy.js', () => ({
   maybeInstallProxyAgent: vi.fn(),
@@ -92,7 +98,7 @@ const ONE_LINE = new Set([
   'role',
   'username',
   'category',
-  'authMode',
+  'mode',
   'url',
   'targetUrl',
   'resultUrl',
@@ -157,8 +163,7 @@ const FAILED_RUN = {
   failureKind: 'assertion',
   error: `The cart total was wrong${ESCAPES}\nsecond line`,
   videoUrl: null,
-  dashboardUrl: `https://portal.example/dashboard-v3/projects/P/tests/T${ESCAPES}\n${FORGED}`,
-  executionUrl: `https://portal.example/dashboard-v3/projects/P/execution/run_T/test/res_T${ESCAPES}\n${FORGED}`,
+  portalUrl: `https://portal.example/dashboard-v3/projects/P/execution/run_T/test/res_T${ESCAPES}\n${FORGED}`,
   testTitle: `Checkout${ESCAPES}\n${FORGED}`,
   environment: { id: 'env_1', name: `staging${ESCAPES}\n${FORGED}` },
   stepSummary: { total: 3, completed: 3, passedCount: 2, failedCount: 1 },
@@ -180,10 +185,10 @@ const ENVIRONMENT = {
   name: 'staging',
   url: `https://shop.example${ESCAPES}`,
   isDefault: true,
-  authMode: `account${ESCAPES}\n${FORGED}`,
-  hasCredentials: true,
-  username: `qa@shop.example${ESCAPES}\n${FORGED}`,
-  enableOtp: false,
+  signIn: {
+    mode: `account${ESCAPES}\n${FORGED}`,
+    username: `qa@shop.example${ESCAPES}\n${FORGED}`,
+  },
   updatedAt: '2026-11-01T00:00:00Z',
 };
 
@@ -193,10 +198,7 @@ const LOCAL_ENVIRONMENT = {
   name: 'local',
   url: 'http://localhost:5173',
   isDefault: false,
-  authMode: 'public',
-  hasCredentials: false,
-  username: null,
-  enableOtp: false,
+  signIn: { mode: 'public', username: null },
   updatedAt: '2026-11-01T00:00:00Z',
 };
 
@@ -219,9 +221,7 @@ function apiEnvironment(name: keyof typeof API_AUTH_OF) {
   return {
     ...ENVIRONMENT,
     name: poison(`api-${name}`),
-    authMode: 'public',
-    hasCredentials: false,
-    username: null,
+    signIn: { mode: 'public', username: null },
     api: {
       url: poison('https://api.shop.example'),
       auth: API_AUTH_OF[name],
@@ -250,16 +250,17 @@ function apiEnvironment(name: keyof typeof API_AUTH_OF) {
 const MANUAL_ENVIRONMENT = {
   ...ENVIRONMENT,
   name: poison('sso'),
-  authMode: 'manual',
-  hasCredentials: false,
-  username: null,
-  portalUrl: poison('https://portal.shop.example/env'),
-  manualLogin: {
-    session: 'valid',
-    capturedAt: '2026-11-01T00:00:00Z',
-    expiresAt: poison('2026-11-01T01:00:00Z'),
-    sessionReuseTtlSeconds: 3600,
+  signIn: {
+    mode: 'manual',
+    username: null,
+    session: {
+      state: 'valid',
+      capturedAt: '2026-11-01T00:00:00Z',
+      expiresAt: poison('2026-11-01T01:00:00Z'),
+      ttlSeconds: 3600,
+    },
   },
+  portalUrl: poison('https://portal.shop.example/env'),
 };
 
 /** A preview `--target-url` names; a literal IP, so the preflight skips DNS. */
@@ -435,7 +436,7 @@ async function backend(input: unknown, init: RequestInit = {}): Promise<Response
         projectId: path.split('/')[2],
         total: request.testIds?.length ?? 1,
         targetUrl: request.targetUrl ?? `https://shop.example${ESCAPES}\n${FORGED}`,
-        dashboardUrl: FAILED_RUN.dashboardUrl ?? undefined,
+        portalUrl: FAILED_RUN.portalUrl ?? undefined,
         // The run confirms the environment it was asked for; the local one is plain.
         environment:
           request.environment === LOCAL_ENVIRONMENT.name
@@ -632,18 +633,18 @@ const FAMILIES: ReadonlyArray<{
   },
   {
     family: 'run --wait: the run card, progress and failure hint',
-    args: ['run', 'T', '--wait', '--timeout', '30', '--skip-preflight'],
+    args: ['run', 'T', '--wait', '--timeout', '30'],
     exit: 1,
   },
   {
     family: 'run --wait --gh-output: the workflow-command annotation',
-    args: ['run', 'T', '--wait', '--timeout', '30', '--skip-preflight', '--gh-output'],
+    args: ['run', 'T', '--wait', '--timeout', '30', '--gh-output'],
     exit: 1,
   },
   { family: 'run <id> <id>: the batch rows', args: ['run', 'T', 'U'] },
   {
     family: 'run <id> <id> --env local: the rows and stderr lines of a run through a tunnel',
-    args: ['run', 'T', 'U', '--env', 'local', '--skip-preflight', '--timeout', '30'],
+    args: ['run', 'T', 'U', '--env', 'local', '--timeout', '30'],
     exit: 1,
     stderrShows: true,
   },
@@ -662,11 +663,11 @@ const FAMILIES: ReadonlyArray<{
     args: ['project', 'create', '--type', 'frontend', '--name', 'Shop'],
   },
   { family: 'project update: the card', args: ['project', 'update', 'P', '--name', 'Shop'] },
-  { family: 'project env list', args: ['project', 'env', 'list', 'P'] },
-  { family: 'project env get', args: ['project', 'env', 'get', 'P', 'staging'] },
+  { family: 'project env list', args: ['project', 'env', 'list', '--project', 'P'] },
+  { family: 'project env get', args: ['project', 'env', 'get', 'staging', '--project', 'P'] },
   {
     family: "project env get: a manual environment's login",
-    args: ['project', 'env', 'get', 'P', 'sso'],
+    args: ['project', 'env', 'get', 'sso', '--project', 'P'],
   },
   {
     family: 'project env create --sign-in manual: where to log in',
@@ -674,6 +675,7 @@ const FAMILIES: ReadonlyArray<{
       'project',
       'env',
       'create',
+      '--project',
       'P',
       '--name',
       'sso',
@@ -686,7 +688,7 @@ const FAMILIES: ReadonlyArray<{
   },
   ...(['login', 'refresh', 'cognito', 'bearer', 'odd'] as const).map(name => ({
     family: `project env get: a backend environment's API sign-in (${name})`,
-    args: ['project', 'env', 'get', 'P', `api-${name}`],
+    args: ['project', 'env', 'get', `api-${name}`, '--project', 'P'],
   })),
   { family: 'schedule list', args: ['schedule', 'list'] },
   { family: 'schedule get', args: ['schedule', 'get', 'sch_1'] },
@@ -746,7 +748,16 @@ describe('server text on a terminal, by command family', () => {
   ] as const)(
     "project env get prints every line of a backend environment's API sign-in (%s), so each is checked",
     async (name, lines) => {
-      const printed = await cli(['project', 'env', 'get', 'P', `api-${name}`, '--output', 'text']);
+      const printed = await cli([
+        'project',
+        'env',
+        'get',
+        `api-${name}`,
+        '--project',
+        'P',
+        '--output',
+        'text',
+      ]);
       expect(printed.exit, printed.stderr).toBe(0);
       const printedLines = printed.stdout.split('\n');
       const starts = [
@@ -770,9 +781,19 @@ describe('server text on a terminal, by command family', () => {
   it.each([
     [
       'create',
-      ['project', 'env', 'create', 'P', '--name', 'api', '--url', 'https://api.shop.example'],
+      [
+        'project',
+        'env',
+        'create',
+        '--project',
+        'P',
+        '--name',
+        'api',
+        '--url',
+        'https://api.shop.example',
+      ],
     ],
-    ['update', ['project', 'env', 'update', 'P', 'staging']],
+    ['update', ['project', 'env', 'update', 'staging', '--project', 'P']],
   ])(
     'project env %s: a failed trial login is reported on one line, with the server reason and the environment name',
     async (_verb, args) => {
@@ -788,18 +809,27 @@ describe('server text on a terminal, by command family', () => {
         `trial login failed (Login endpoint returned 401${SHOWN} ${FORGED}).`,
       );
       expect(printed.stderr).toContain(
-        `testsprite project env update P api-login${SHOWN} ${FORGED} --auto-auth-file <path>`,
+        `testsprite project env update api-login${SHOWN} ${FORGED} --auto-auth-file <path>`,
       );
     },
   );
 
   it("project env get prints a manual environment's login and Portal lines, so each is checked", async () => {
-    const printed = await cli(['project', 'env', 'get', 'P', 'sso', '--output', 'text']);
+    const printed = await cli([
+      'project',
+      'env',
+      'get',
+      'sso',
+      '--project',
+      'P',
+      '--output',
+      'text',
+    ]);
     expect(printed.exit, printed.stderr).toBe(0);
     const lines = printed.stdout.split('\n');
     for (const start of [
-      `login:       signed in until 2026-11-01T01:00:00Z${SHOWN} ${FORGED}`,
-      `portal:      https://portal.shop.example/env${SHOWN} ${FORGED}`,
+      `session:     signed in until 2026-11-01T01:00:00Z${SHOWN} ${FORGED}`,
+      `portalUrl:   https://portal.shop.example/env${SHOWN} ${FORGED}`,
     ]) {
       expect(
         lines.some(line => line.startsWith(start)),
@@ -835,7 +865,7 @@ describe('server text on a terminal, by command family', () => {
     for (const start of [
       `org:         Shop Inc${SHOWN} ${FORGED} (org_1${SHOWN} ${FORGED})`,
       `defaultEnv:  staging${SHOWN} ${FORGED}`,
-      `envs:        2 (list with: testsprite project env list P${SHOWN} ${FORGED})`,
+      `envs:        2 (list with: testsprite project env list --project P${SHOWN} ${FORGED})`,
     ]) {
       expect(lines, start).toContain(start);
     }

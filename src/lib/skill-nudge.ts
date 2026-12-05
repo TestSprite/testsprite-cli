@@ -17,7 +17,7 @@ import { terminalSafeWriter } from './terminal-text.js';
  * skill nudge fires ONLY for these.
  *
  * Deliberately excluded:
- * - `setup` / `agent install` — they ARE the fix; nudging is circular.
+ * - `setup` / `skills install` — they ARE the fix; nudging is circular.
  * - read-only inspection (`test list/get`, `result list/get`, `project list/get`) —
  *   keeps an agent that is merely browsing from being nagged.
  * - `auth remove` — credential management, not the loop.
@@ -54,7 +54,7 @@ export interface SkillPresenceDeps {
  * AGENTS.md without the sentinels, or with a truncated section, does NOT count.
  *
  * The TARGETS table is the single source of truth for landing paths, so this
- * stays in lockstep with `agent install` without re-listing paths. Best-effort:
+ * stays in lockstep with `skills install` without re-listing paths. Best-effort:
  * a per-target read error is swallowed (that target is treated as absent).
  */
 export function isVerifySkillInstalled(dir: string, deps: SkillPresenceDeps = {}): boolean {
@@ -179,7 +179,7 @@ export function maybeEmitSkillNudge(ctx: SkillNudgeContext): void {
       : 'No TestSprite verification skill is installed in this project';
     write(
       `[warn] ${subject} — your coding agent will not verify its changes against ` +
-        'TestSprite. Run `testsprite setup` (or `testsprite agent install`) to set it up. ' +
+        'TestSprite. Run `testsprite setup` (or `testsprite skills install`) to set it up. ' +
         `Silence: ${SKILL_NUDGE_OPT_OUT_ENV}=1`,
     );
   } catch (error) {

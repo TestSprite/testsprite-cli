@@ -70,21 +70,21 @@ testsprite auth status
 ```bash
 testsprite project create --type frontend --name "Checkout"
 PROJECT_ID=your-project-id
-testsprite project env create "$PROJECT_ID" --name staging --url https://staging.example.com
+testsprite project env create --name staging --url https://staging.example.com
 ```
 
 **Get your first test.** Ask the project's agent to propose coverage. If it asks a question in a text message, answer with `testsprite reply "your answer"`. For a question card, submit all the numbered answers together with `testsprite apply --answer 1=b --answer 2=a,c`. Review the proposed steps in the terminal and apply the plan when they match what you want to verify. For a backend project, attach the API specification with `--file ./openapi.yaml`.
 
 ```bash
-testsprite plan "Verify that a guest can place an order with a test card" --project "$PROJECT_ID" --steps
+testsprite plan "Verify that a guest can place an order with a test card" --steps
 ```
 
 ```bash
 testsprite apply
-testsprite test list --project "$PROJECT_ID"
+testsprite test list
 ```
 
-**Run and inspect.** A project run waits for the suite when you pass `--wait`. Exit 0 means it passed. On exit 1, look for a failed or blocked row in `results[]` and copy its `resultId` to inspect the error and available evidence. If no row failed, check `runFailures` for an execution-level error such as cancellation. Without `--output json`, each run also prints a `Dashboard:` link that opens it in the Portal.
+**Run and inspect.** A project run waits for the suite when you pass `--wait`. Exit 0 means it passed. On exit 1, look for a failed or blocked row in `results[]` and copy its `resultId` to inspect the error and available evidence. If no row failed, check `runFailures` for an execution-level error such as cancellation. Without `--output json`, each run also prints a `portalUrl:` link that opens it in the Portal.
 
 ```bash
 testsprite run --project "$PROJECT_ID" --wait --output json
@@ -102,7 +102,7 @@ After deploying a fix, run the affected test again with `testsprite run "$TEST_I
 Start your frontend app on port 3000 and save it as the project's environment. A run on that environment opens a tunnel from this machine and waits for the cloud runner.
 
 ```bash
-testsprite project env create "$PROJECT_ID" --name local --url http://localhost:3000
+testsprite project env create --name local --url http://localhost:3000
 testsprite run --project "$PROJECT_ID" --env local
 ```
 
@@ -112,7 +112,7 @@ The project's agent explores the app through the same kind of tunnel: ask it wit
 
 | Task                                             | Command                                                                                |
 | ------------------------------------------------ | -------------------------------------------------------------------------------------- |
-| Check credentials or install coding-agent skills | `auth status`, `setup`, `agent status`                                                 |
+| Check credentials or install coding-agent skills | `auth status`, `setup`, `skills status`                                                |
 | Manage a project and its targets                 | `project list`, `project create`, `project env`                                        |
 | Propose tests, review them and save them         | `plan`, `status`, `reply`, `reject`, `apply`                                           |
 | Find the ID or steps of a saved test             | `test list --project <id>`, `test get <test-id>`                                       |
@@ -129,7 +129,7 @@ For test lists, tunnel management, usage, diagnostics, profiles and exit codes, 
 - 🤖 **Agent-shaped output.** `run` names the run (`runId`) and each test's result in it (`resultId`). `result get <result-id>` returns that one result — the verdict, the error, its cause and fix, the failed step with its screenshot, a backend test's traceback and output, and every step — and `--out <dir>` downloads its video and each step's screenshot and page. The agent reads the run it just started, never an older one.
 - **Whole-run results.** Every selector and `run wait` use the same JSON: `runs[]` describes executions, `results[]` lists individual results, and `summary` counts outcomes when waiting. A complete run can fail. Only a timeout or interruption that leaves work unfinished adds `partial: true`. A cancelled execution fails even if its existing results passed. Read detailed evidence with `result get <result-id>`.
 - ♻️ **A loop, not a one-shot.** `plan → apply → run → result get → fix → run` — every pass is banked, not thrown away.
-- 📐 **Scriptable & deterministic.** Stable `--output json` contract, predictable [exit codes](./DOCUMENTATION.md#exit-codes), and a `--dry-run` for previewing commands. A credentialed run preview can read environment metadata to determine whether it would open a tunnel.
+- 📐 **Scriptable & deterministic.** Stable `--output json` contract, predictable [exit codes](./DOCUMENTATION.md#exit-codes), and a `--dry-run` on the commands that run tests or delete things: it reports what the command would really do (tests, environment, credits, what a delete takes with it) and changes nothing.
 - 🚦 **CI-native.** `testsprite ci init github` writes a PR gate; `testsprite ci run --project "$PROJECT_ID" --env <name> --target-url "$PREVIEW_URL"` tests each pull request's preview deployment as one run and exits with the verdict. The job summary is the execution report — the same content as the GitHub App's PR comment — plus `::error::` annotations on the checks tab, step outputs, `--summary-file` for a machine summary and `--report junit` for a JUnit sidecar. In any other CI, `testsprite ci run --project <id> --env <name> --target-url <url>` still runs the suite as one run and makes the exit code the verdict — the pull-request context, draft skip and job summary are GitHub Actions only. [Details →](./DOCUMENTATION.md#continuous-integration)
 - 🔌 **One command to onboard your agent.** `testsprite setup` drops ready-made skill files into your repo — for the agents it detects you using — so your coding agent knows how to drive the loop on its own.
 

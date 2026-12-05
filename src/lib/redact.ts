@@ -15,12 +15,10 @@
  * `Authorization: Bearer …` header or a `password` fixture key — that is
  * not a secret the CLI is leaking, it is the value the user is asking to see
  * back. Applied instead at `Output.error`'s `details`, the hand-built
- * ApiError envelope in `index.ts`, and the `--debug` / dry-run request
+ * ApiError envelope in `index.ts`, and the `--debug` request
  * tracing in `client-factory.ts` — server/error prose and request traces,
  * never the user's stored data — and never at request-construction time (the
- * real secret still has to go out on the wire). `--dry-run` previews that
- * commands print are built from non-secret shapes (booleans such as
- * `hasCredentials`, field names), so they never carry a secret to redact.
+ * real secret still has to go out on the wire).
  */
 
 export const REDACTED = '[REDACTED]';
@@ -39,8 +37,8 @@ export const REDACTED = '[REDACTED]';
  *  - `ci init`'s JSON output has a top-level `secret: {name, attempted, set,
  *    reason}` object describing metadata ABOUT a GitHub secret, never the
  *    secret's value.
- *  - `CliProjectEnvironment.hasCredentials` is a boolean PRESENCE flag, not
- *    a credential.
+ *  - a boolean presence flag named like `hasCredentials` (a name that ends in
+ *    `credentials`) is not a credential.
  * Both keys are left untouched by the string-only guard below, and their
  * children are still walked recursively (so an object nested under a
  * matching key can carry its own, separately-matched, leaf secret).

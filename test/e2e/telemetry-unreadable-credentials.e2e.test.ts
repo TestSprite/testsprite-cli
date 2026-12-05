@@ -126,7 +126,7 @@ const telemetryPosts = (): string[] => requests.filter(r => r === 'POST /api/cli
 
 describe('telemetry pre-action hook — readable credentials (control)', () => {
   it('sends the beacon, so its absence below is meaningful', async () => {
-    const result = await runCli(['agent', 'list']);
+    const result = await runCli(['skills', 'list']);
     expect(result.status).toBe(0);
     expect(telemetryPosts()).toHaveLength(1);
   });
@@ -151,8 +151,8 @@ describe.skipIf(!canDenyRead)('telemetry pre-action hook — unreadable credenti
     expect(telemetryPosts()).toEqual([]);
   });
 
-  it('an offline command (agent list) runs and exits 0; no beacon', async () => {
-    const result = await runCli(['agent', 'list']);
+  it('an offline command (skills list) runs and exits 0; no beacon', async () => {
+    const result = await runCli(['skills', 'list']);
     expect(result.stderr).not.toMatch(/EACCES|EPERM/);
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('AGENT');
@@ -167,7 +167,7 @@ describe.skipIf(!canDenyRead)('telemetry pre-action hook — unreadable credenti
   });
 
   it('--debug names why the beacon was skipped', async () => {
-    const result = await runCli(['--debug', 'agent', 'list']);
+    const result = await runCli(['--debug', 'skills', 'list']);
     expect(result.status).toBe(0);
     expect(result.stderr).toMatch(/\[debug\] telemetry skipped: (EACCES|EPERM)/);
     expect(telemetryPosts()).toEqual([]);

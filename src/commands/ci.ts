@@ -42,6 +42,7 @@ import { globalShutdown } from '../lib/interrupt.js';
 import type { CiGithubTrigger } from '../lib/runs.types.js';
 import { parseJUnitReportFormat } from '../lib/junit-report.js';
 import type { CliProjectEnvListResponse } from './project-env.js';
+import { environmentsWithSignIn } from '../lib/environment-sign-in.js';
 import { terminalSafeWriter } from '../lib/terminal-text.js';
 
 // ── constants ────────────────────────────────────────────────────────────────
@@ -81,7 +82,7 @@ const DEFAULT_API_URL = 'https://api.testsprite.com';
 /**
  * Minimal fs seam (mirrors `agent.ts`'s `AgentFs` semantics: exclusive writes to
  * refuse clobbering, recursive mkdir to create parent dirs). Path inspection
- * shares the agent installer's component walk.
+ * shares the skills installer's component walk.
  */
 export interface CiFs extends TargetPathFs {
   realpath(target: string): Promise<string>;
@@ -137,7 +138,10 @@ const defaultSpawn: SpawnImpl = (cmd, args, opts) =>
     windowsHide: true,
   });
 
-export interface CiDeps extends Pick<TestDeps, 'shutdown' | 'onWaitTimeout'> {
+export interface CiDeps extends Pick<
+  TestDeps,
+  'shutdown' | 'onWaitTimeout' | 'targetUrlProbeDeps'
+> {
   env?: NodeJS.ProcessEnv;
   credentialsPath?: string;
   fetchImpl?: FetchImpl;
@@ -173,10 +177,8 @@ export interface CiInitSummary {
   /** The environment written into `ci run --env`. */
   environment: string;
   wrote: boolean;
-  /** Distinguishes the two `wrote: false` cases a scripted caller can't otherwise
-   * tell apart: `preview` (a --dry-run) vs `unchanged` (the file was already
-   * byte-identical). `written` is the wrote-true case. */
-  status: 'written' | 'unchanged' | 'preview';
+  /** `unchanged`: the file was already byte-identical, so `wrote` is false. */
+  status: 'written' | 'unchanged';
   endpointUrl: string | null;
   endpointWarning: string | null;
   /** `--timeout` as written into the workflow; null when `ci run`'s default applies. */
@@ -203,7 +205,6 @@ function resolveCommonOptions(command: Command, env?: NodeJS.ProcessEnv): Common
     endpointUrl: g.endpointUrl,
     debug: g.debug ?? false,
     verbose: g.verbose ?? false,
-    dryRun: g.dryRun ?? false,
     requestTimeoutMs: parseRequestTimeoutFlag(g.requestTimeout),
   };
 }
@@ -440,12 +441,10 @@ ${runLines.join('\n')}
 /**
  * Resolve the project id the workflow pins. An explicit `--project` always wins.
  * Otherwise, list the caller's projects: exactly one ⇒ use it; zero ⇒ ask them to
- * create one; more than one ⇒ ask them to pass `--project` (never guess). Under
- * `--dry-run` we make no network call — a preview uses a placeholder id.
+ * create one; more than one ⇒ ask them to pass `--project` (never guess).
  */
 async function resolveProjectId(opts: CiInitOptions, deps: CiDeps): Promise<string> {
   if (opts.project) return opts.project;
-  if (opts.dryRun) return '<your-project-id>';
 
   const client = makeClient(opts, deps);
   // pageSize=2 is enough to distinguish none / exactly-one / more-than-one
@@ -473,25 +472,23 @@ async function resolveProjectId(opts: CiInitOptions, deps: CiDeps): Promise<stri
  * is cloned from. An explicit `--env` must exist (a typo would otherwise fail
  * on every PR); without one the project's default is named explicitly, so a
  * later change of the default never silently changes what this workflow runs.
- * Under `--dry-run` nothing is looked up, so `authMode` is unknown.
  */
 async function resolveEnvironment(
   opts: CiInitOptions,
   deps: CiDeps,
   projectId: string,
-): Promise<{ name: string; authMode?: string }> {
+): Promise<{ name: string; signInMode?: string }> {
   const requested = opts.env?.trim();
   if (opts.env !== undefined && !requested) {
     throw localValidationError(
       'env',
-      'must be a non-empty environment name (list them with: testsprite project env list <project-id>)',
+      'must be a non-empty environment name (list them with: testsprite project env list --project <project-id>)',
     );
   }
-  if (opts.dryRun) return { name: requested ?? '<your-env-name>' };
 
   const client = makeClient(opts, deps);
-  const listed = await client.get<CliProjectEnvListResponse>(
-    `/projects/${encodeURIComponent(projectId)}/env`,
+  const listed = environmentsWithSignIn(
+    await client.get<CliProjectEnvListResponse>(`/projects/${encodeURIComponent(projectId)}/env`),
   );
   const environments = listed.environments ?? [];
   const names = environments.map(e => e.name).join(', ') || '(none)';
@@ -503,7 +500,7 @@ async function resolveEnvironment(
         `no environment named "${requested}" in project ${projectId} — available: ${names}`,
       );
     }
-    return { name: match.name, authMode: match.authMode };
+    return { name: match.name, signInMode: match.signIn?.mode };
   }
   const fallback = environments.find(e => e.isDefault);
   if (!fallback) {
@@ -512,7 +509,7 @@ async function resolveEnvironment(
       `project ${projectId} has no default environment — pass --env <name> (available: ${names})`,
     );
   }
-  return { name: fallback.name, authMode: fallback.authMode };
+  return { name: fallback.name, signInMode: fallback.signIn?.mode };
 }
 
 /**
@@ -652,9 +649,7 @@ export async function runCiInit(opts: CiInitOptions, deps: CiDeps = {}): Promise
 /**
  * The scaffold proper (everything after platform validation). Reports whether a
  * workflow file already existed at the target path via `onExisted` the moment
- * that is known — BEFORE the `--force` decision throws or overwrites. Under
- * `--dry-run` it returns before the write is attempted, so `onExisted` is never
- * called and the fact stays unknown.
+ * that is known — BEFORE the `--force` decision throws or overwrites.
  */
 async function runCiInitScaffold(
   opts: CiInitOptions,
@@ -704,9 +699,9 @@ async function runCiInitScaffold(
   // so it cannot sign in on a preview; the backend refuses those PR runs before
   // charging. Writing the workflow is still allowed — the user may change the
   // environment's sign-in later — but say so now rather than on the first PR.
-  if (resolvedEnv.authMode === 'manual') {
+  if (resolvedEnv.signInMode === 'manual') {
     stderr(
-      `[warn] environment "${environment}" signs in with a recorded SSO session, which cannot follow a preview's address — PR runs against it will be refused. Prefer an environment with a test account or no sign-in (testsprite project env list ${projectId}).`,
+      `[warn] environment "${environment}" signs in with a recorded SSO session, which cannot follow a preview's address — PR runs against it will be refused. Prefer an environment with a test account or no sign-in (testsprite project env list --project ${projectId}).`,
     );
   }
   const endpointUrl = resolveEndpointUrl(opts, deps);
@@ -756,21 +751,6 @@ async function runCiInitScaffold(
     timeoutSeconds: opts.timeoutSeconds ?? null,
     otherTestspriteWorkflows,
   };
-
-  // --dry-run: preview to stderr, emit the summary, and make no writes / no gh call.
-  if (opts.dryRun) {
-    stderr('[dry-run] would write the workflow below — no files changed, no secret set:');
-    stderr('');
-    for (const line of workflow.split('\n')) stderr(`  ${line}`);
-    const summary: CiInitSummary = {
-      ...baseSummary,
-      wrote: false,
-      status: 'preview',
-      secret: { name: API_KEY_SECRET_NAME, attempted: false, set: false, reason: null },
-    };
-    out.print(summary, d => renderCiInitText(d as CiInitSummary));
-    return;
-  }
 
   await fs.mkdir(path.dirname(absPath));
 
@@ -835,12 +815,7 @@ async function runCiInitScaffold(
 
 export function renderCiInitText(s: CiInitSummary): string {
   const lines: string[] = [];
-  const verb =
-    s.status === 'written'
-      ? `Wrote ${s.path}`
-      : s.status === 'preview'
-        ? `Would write ${s.path}`
-        : `${s.path} is already up to date`;
+  const verb = s.status === 'written' ? `Wrote ${s.path}` : `${s.path} is already up to date`;
   lines.push(`${verb} (project ${s.projectId}, environment ${s.environment}).`);
   if (s.backupPath)
     lines.push(`The previous file was kept as ${s.backupPath}; re-apply your edits.`);
@@ -861,6 +836,9 @@ export function renderCiInitText(s: CiInitSummary): string {
 }
 
 // ── command builder ──────────────────────────────────────────────────────────
+
+const CI_RUN_DRY_RUN_HELP =
+  'Report what the run would start (tests, the environment it would use or create, target URL, tests held by another run, estimated credits) and start nothing: no run, no charge, no files written';
 
 export type CiRunOptions = Omit<
   RunTestRunAllOptions,
@@ -969,6 +947,7 @@ export async function runCiRun(opts: CiRunOptions, deps: TestDeps = {}): Promise
       skipCiRun(
         `Skipping draft pull request #${github.trigger.prNumber}; the gate runs once it is ready for review.`,
         { env, stderr },
+        { preview: opts.dryRun },
       );
       return;
     }
@@ -983,13 +962,18 @@ export async function runCiRun(opts: CiRunOptions, deps: TestDeps = {}): Promise
   } else if (github.kind === 'no_pull_request' && github.event === 'deployment_status') {
     // A deployment that belongs to no pull request has nothing to gate.
     recordTelemetryExtras({ ciRunOutcome: 'skipped_no_pr' });
-    skipCiRun(`Skipping: ${github.reason}; nothing to gate.`, { env, stderr });
+    skipCiRun(
+      `Skipping: ${github.reason}; nothing to gate.`,
+      { env, stderr },
+      { preview: opts.dryRun },
+    );
     return;
   }
 
   const facts = commitFacts(github, env);
   // Shape C: the platform wrote no deployment event, only a status or check on
-  // the head commit. Wait for it before anything is rendered or dispatched.
+  // the head commit. Wait for it before anything is rendered or dispatched. A
+  // preview dispatches nothing, so it does not wait.
   if (opts.waitForStatus !== undefined && !opts.dryRun) {
     const ready = await awaitPreviewSignal(opts, facts, { env, stderr }, deps);
     if (!ready) return;
@@ -1081,11 +1065,14 @@ function skipCiRun(
      * ran, and the summary says so instead of staying empty.
      */
     jobSummary?: string;
+    /** A `--dry-run`: say what the run would skip, and write no step output. */
+    preview?: boolean;
   } = {},
 ): void {
   // The notice can carry a third-party check's text: encoded as workflow-command
   // data, so a line break in it cannot start a second command.
   io.stderr(`::notice title=TestSprite::${escapeCommandData(notice)}`);
+  if (opts.preview) return;
   const nothing: CiSummary = {
     total: 0,
     passed: 0,
@@ -1214,13 +1201,12 @@ async function awaitPreviewSignal(
  * on to dispatch and charge against an environment nobody checked. The one
  * read that is NOT an error is an older backend's 404 for the route: there is
  * no list to check against, and the batch's own `environment` validation is
- * the only authority left. Nothing to
- * check without a name, and a dry run makes no request.
+ * the only authority left. Nothing to check without a name.
  */
 async function assertCiEnvironmentExists(opts: CiRunOptions, deps: TestDeps): Promise<void> {
   const environment = opts.environment?.trim();
   const projectId = opts.projectId ?? (deps.env ?? process.env).TESTSPRITE_PROJECT_ID;
-  if (!environment || !projectId || opts.dryRun) return;
+  if (!environment || !projectId) return;
   let listed: { environments?: Array<{ name?: unknown }> };
   try {
     listed = await makeHttpClient(opts, {
@@ -1280,7 +1266,6 @@ export function createCiCommand(deps: CiDeps = {}): Command {
       '--status-timeout <s>',
       `max seconds --wait-for-status waits (1-3600; default ${DEFAULT_STATUS_TIMEOUT_SECONDS})`,
     )
-    .option('--skip-preflight', 'skip the pre-charge reachability probe for --target-url', false)
     .option('--timeout <s>', 'max seconds to wait for results (1-3600)', '600')
     .option(
       '--execution-report-timeout <s>',
@@ -1292,7 +1277,6 @@ export function createCiCommand(deps: CiDeps = {}): Command {
       'keep the job summary to the local results table; read and write no execution report',
     )
     .option('--max-concurrency <n>', 'maximum concurrent polls (1-100)', '50')
-    .option('--idempotency-key <key>', 'idempotency key for the batch dispatch')
     .option('--fail-on-skipped', 'fail if any requested test was not run (default: warn)')
     .option('--allow-empty', 'allow zero dispatched tests (default: exit 5)')
     .option('--gh-output', 'force GitHub annotations and job summary outside Actions')
@@ -1300,6 +1284,7 @@ export function createCiCommand(deps: CiDeps = {}): Command {
     .option('--report <format>', 'also write a report (junit); disabled by default')
     .option('--report-file <path>', 'JUnit report destination (requires --report junit)')
     .option('--report-suite-name <name>', 'JUnit suite name (default: testsprite:<projectId>)')
+    .option('--dry-run', CI_RUN_DRY_RUN_HELP)
     .addHelpText(
       'after',
       '\nAlways waits for results. Failed tests and timeouts fail the gate.\n' +
@@ -1331,6 +1316,7 @@ export function createCiCommand(deps: CiDeps = {}): Command {
       await runCiRun(
         {
           ...resolveCommonOptions(command),
+          dryRun: cmdOpts.dryRun === true,
           projectId: cmdOpts.project,
           nameFilter: parseNameFilter(cmdOpts.filter),
           environment: cmdOpts.env,
@@ -1341,7 +1327,6 @@ export function createCiCommand(deps: CiDeps = {}): Command {
             cmdOpts.statusTimeout === undefined
               ? undefined
               : parseStatusTimeoutSeconds(cmdOpts.statusTimeout),
-          skipPreflight: cmdOpts.skipPreflight === true,
           timeoutSeconds: parseTimeoutSeconds(cmdOpts.timeout),
           executionReportTimeoutSeconds: parseExecutionReportTimeoutSeconds(
             cmdOpts.executionReportTimeout,
@@ -1350,7 +1335,6 @@ export function createCiCommand(deps: CiDeps = {}): Command {
           // (true when absent).
           executionReport: cmdOpts.executionReport !== false,
           maxConcurrency: Number(cmdOpts.maxConcurrency),
-          idempotencyKey: cmdOpts.idempotencyKey,
           failOnSkipped: cmdOpts.failOnSkipped === true,
           allowEmpty: cmdOpts.allowEmpty === true,
           ghOutput: cmdOpts.ghOutput === true,

@@ -26,8 +26,21 @@ description = "Unit-test dummy keys and documented placeholder keys (not real se
 # scripts/make-public-snapshot.sh's own release-time leak grep, since this
 # file ships to the public repo. Verified this is the only finding in the
 # repo's history before adding the exemption.
+#
+# The history scan covers every ref the checkout fetches, not only the branch
+# that was pushed. Five commits that sit on unmerged experiment branches (none
+# is reachable from dev or main) hold eight more hits, all fixture data: seven
+# are UUID-shaped identifiers assigned to a field whose name ends in "key",
+# and one is the made-up AWS-style key ID a redaction unit test feeds to the
+# redactor. Each line was read before the commit was listed; with these listed
+# the scan of all refs reports zero findings.
 commits = [
   "da04640835a2d9b02901c88581680ec2445c85b0",
+  "2acfebc09ec82739d7f5878047577d49bface357",
+  "6004b17f18eb805bf7d6042fce4ff2725d2bbc70",
+  "b0043e9afd72e84462a78493ef7042847ab55038",
+  "f3cbaec04f7bf2a763d93ec1664792c5d97e9367",
+  "f58d1b65c01a5973aa4da3654819609fbfa260d7",
 ]
 regexes = [
   # Unit-test fixtures, e.g. sk-secret-12345 in *.test.ts

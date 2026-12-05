@@ -12,7 +12,7 @@
  *   - Authenticated-only: skipped when no api-key is configured (the backend
  *     keys the event on the api-key's user; anonymous events are out of scope).
  *   - Opt-out: skipped when `TESTSPRITE_NO_TELEMETRY` or the cross-tool
- *     `DO_NOT_TRACK` is set. Also skipped under `--dry-run` (no network) and
+ *     `DO_NOT_TRACK` is set. Also skipped under `--dry-run` (a preview is not a run) and
  *     when no leaf command actually ran (bare `--help` / parse errors).
  *   - On abort (SIGINT/SIGTERM) the event is still sent — `outcome: 'abort'`,
  *     through the same bounded flush `index.ts` runs before setting the exit
@@ -101,8 +101,9 @@ export interface TelemetryOutcomeInput extends Partial<WaitTimeoutTelemetry> {
   output?: string;
   dryRun?: boolean;
   /**
-   * True when --local was present (project env create), including refusals,
-   * or when this invocation opened a tunnel to a local environment.
+   * True when the environment written names an app on this machine (a loopback
+   * `--url` on `project env create` / `update`, including refusals), or when
+   * this invocation opened a tunnel to a local environment.
    */
   local?: boolean;
 }

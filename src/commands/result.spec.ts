@@ -20,7 +20,6 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DRY_RUN_BANNER, resetDryRunBannerForTesting } from '../lib/client-factory.js';
 import { ApiError, CLIError, InterruptError } from '../lib/errors.js';
 import { globalShutdown } from '../lib/interrupt.js';
 import type { ResultDetail, ResultLine, ResultList, ResultStep } from '../lib/result/types.js';
@@ -152,7 +151,6 @@ function harness(answer: Backend = backend) {
   const stderr: string[] = [];
   const program = new Command()
     .option('--output <mode>')
-    .option('--dry-run')
     .option('--profile <name>')
     .option('--endpoint-url <url>')
     .option('--request-timeout <seconds>')
@@ -190,10 +188,6 @@ function harness(answer: Backend = backend) {
     },
   };
 }
-
-beforeEach(() => {
-  resetDryRunBannerForTesting();
-});
 
 describe('result list', () => {
   it('distinguishes queued and executing results in text and preserves their wire statuses in JSON', async () => {
@@ -871,103 +865,6 @@ describe('result get --out', () => {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- this spec's own mkdtemp dir.
     expect(existsSync(dir)).toBe(false);
   });
-
-  it('--dry-run reads the sample, downloads nothing and writes nothing', async () => {
-    const h = harness(withStorage());
-    await h.run('--dry-run', 'result', 'get', 'r1', '--out', dir);
-    expect(h.fetchImpl).not.toHaveBeenCalled();
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- this spec's own mkdtemp dir.
-    expect(existsSync(dir)).toBe(false);
-    const printed = h.stdout.join('\n').split('\n');
-    expect(printed[0]).toBe(`Would write 7 evidence files, and result.json, to ${dir}`);
-    expect(printed).toContain('  steps/003.png');
-    expect(printed.at(-1)).toBe('  result.json');
-  });
-
-  it('--dry-run --failed-only previews only the files the download would write', async () => {
-    const h = harness(withStorage());
-    await h.run('--dry-run', 'result', 'get', 'r1', '--out', dir, '--failed-only');
-    // The sample's third step failed: steps 2 and 3 are its window.
-    expect(h.stdout.join('\n').split('\n')).toEqual([
-      `Would write 5 evidence files, and result.json, to ${dir}`,
-      '  video.mp4',
-      '  steps/002.png',
-      '  steps/002.html',
-      '  steps/003.png',
-      '  steps/003.html',
-      '  result.json',
-    ]);
-    expect(h.stderr).toEqual([DRY_RUN_BANNER]);
-  });
-
-  it('--dry-run prints the plan under the keys a download prints', async () => {
-    const h = harness(withStorage());
-    await h.run('--dry-run', '--output', 'json', 'result', 'get', 'r1', '--out', dir);
-    const printed = JSON.parse(h.stdout.join('\n')) as Record<string, unknown>;
-    expect(Object.keys(printed)).toEqual(['dir', 'written', 'failed']);
-    expect(printed).toMatchObject({ dir, failed: [] });
-  });
-});
-
-describe('--dry-run', () => {
-  it.each([
-    [['result', 'list', '--run', 'e1']],
-    [['result', 'list', '--test', 'test_1', '--status', 'failed', '--env', 'qa', '--limit', '3']],
-    [['result', 'get', 'r1']],
-  ])('--dry-run makes no request: %j', async args => {
-    const h = harness();
-    await h.run('--dry-run', ...args);
-    expect(h.fetchImpl).not.toHaveBeenCalled();
-    expect(h.stderr[0]).toBe(DRY_RUN_BANNER);
-    expect(h.stdout.join('\n').length).toBeGreaterThan(0);
-  });
-
-  it('result list --run --dry-run prints the sample run, and never the history window', async () => {
-    const h = harness();
-    await h.run('--dry-run', 'result', 'list', '--run', 'e1');
-    const printed = h.stdout.join('\n');
-    expect(printed).toContain('run_dryrun0001');
-    expect(printed.split('\n')).toHaveLength(5);
-    expect(h.stderr.join('\n')).not.toContain('hidden');
-  });
-
-  it("result list --test --dry-run prints the sample with the plan's window", async () => {
-    const h = harness();
-    await h.run('--dry-run', 'result', 'list', '--test', 'test_1');
-    expect(h.stderr.join('\n')).toContain('4 older results hidden');
-  });
-
-  it('result list --dry-run --output json carries the history window for a test only', async () => {
-    const run = harness();
-    await run.run('--dry-run', '--output', 'json', 'result', 'list', '--run', 'e1');
-    const runList = JSON.parse(run.stdout.join('\n')) as ResultList;
-    expect(runList.results.length).toBeGreaterThan(0);
-    expect(runList).not.toHaveProperty('hiddenRunCount');
-    expect(runList).not.toHaveProperty('retentionDays');
-    resetDryRunBannerForTesting();
-    const test = harness();
-    await test.run('--dry-run', '--output', 'json', 'result', 'list', '--test', 'test_1');
-    expect(JSON.parse(test.stdout.join('\n'))).toMatchObject({
-      hiddenRunCount: 4,
-      retentionDays: 30,
-    });
-  });
-
-  it('result get --dry-run prints the sample failed result', async () => {
-    const h = harness();
-    await h.run('--dry-run', '--output', 'json', 'result', 'get', 'r1');
-    expect(JSON.parse(h.stdout.join('\n'))).toMatchObject({
-      testStatus: 'FAILED',
-      failedStep: { status: 'failed' },
-    });
-  });
-
-  it('validates before anything else, so a dry run with a bad flag still exits 5', async () => {
-    const h = harness();
-    const err = await h.fails('--dry-run', 'result', 'list', '--run', 'e1', '--limit', '3');
-    expect(err.exitCode).toBe(5);
-    expect(h.stderr).toEqual([]);
-  });
 });
 
 describe('an id the server does not know', () => {
@@ -1061,12 +958,8 @@ describe('the launch is a run, and no code is printed', () => {
     [['result', 'list', '--run', 'e1']],
     [['result', 'list', '--test', 'test_1']],
     [['result', 'get', 'r1']],
-    [['--dry-run', 'result', 'list', '--run', 'e1']],
-    [['--dry-run', 'result', 'get', 'r1']],
-    [['--dry-run', 'result', 'get', 'r1', '--out', 'evidence']],
   ])('output never contains "executionId" or a "code" key: %j', async args => {
     for (const mode of ['json', 'text']) {
-      resetDryRunBannerForTesting();
       const h = harness();
       await h.run('--output', mode, ...args);
       expect(h.stdout.join('\n').length).toBeGreaterThan(0);
