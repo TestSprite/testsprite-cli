@@ -69,7 +69,7 @@
     "@vitest/coverage-v8": "^4.1.11",
     "ajv": "^8.20.0",
     "eslint": "^10.7.0",
-    "eslint-config-prettier": "^9.1.0",
+    "eslint-config-prettier": "^10.1.9",
     "eslint-plugin-security": "4.2.1",
     "globals": "^17.7.0",
     "msw": "^2.14.3",
