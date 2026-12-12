@@ -19,7 +19,6 @@ import {
   runGet,
   runList,
   runUpdate,
-  parseTestIdAttributesFlag,
 } from './project.js';
 import { onFakeTimers } from '../../test/helpers/fake-timers.js';
 
@@ -100,6 +99,50 @@ describe('createProjectCommand', () => {
 });
 
 describe('runList', () => {
+  it('sends --sort and --order on every page and refuses unknown values before any request', async () => {
+    const { credentialsPath } = makeCreds();
+    const urls: string[] = [];
+    const fetchImpl = makeFetch(url => {
+      urls.push(url);
+      return {
+        body: { items: [PROJECT_FIXTURE], nextToken: urls.length === 1 ? 'next' : null },
+      };
+    });
+    const base = { profile: 'default', output: 'json' as const, debug: false };
+    const deps = { credentialsPath, fetchImpl, stdout: () => {} };
+
+    await runList({ ...base, sort: 'name', order: 'desc' }, deps);
+    expect(urls).toHaveLength(2);
+    for (const url of urls) {
+      const query = new URL(url).searchParams;
+      expect([query.get('sort'), query.get('order')]).toEqual(['name', 'desc']);
+    }
+
+    await runList({ ...base, pageSize: 5 }, deps);
+    expect(new URL(urls[2]!).searchParams.has('sort')).toBe(false);
+
+    await runList({ ...base, sort: 'name', order: 'desc', pageSize: 3 }, deps);
+    expect(urls).toHaveLength(4);
+    const singlePage = new URL(urls[3]!).searchParams;
+    expect([singlePage.get('sort'), singlePage.get('order'), singlePage.get('pageSize')]).toEqual([
+      'name',
+      'desc',
+      '3',
+    ]);
+
+    for (const [field, bad] of [
+      ['sort', { sort: 'updated' }],
+      ['order', { order: 'up' }],
+    ] as const) {
+      await expect(runList({ ...base, ...bad }, deps)).rejects.toMatchObject({
+        code: 'VALIDATION_ERROR',
+        exitCode: 5,
+        details: { field },
+      });
+    }
+    expect(urls).toHaveLength(4);
+  });
+
   it('list shows default environment and count', async () => {
     const { credentialsPath } = makeCreds();
     const fetchImpl = makeFetch(() => ({
@@ -694,7 +737,6 @@ describe('createProjectCommand --page-size option parser', () => {
 describe('project read response validation', () => {
   it.each([
     ['missing name', { ...PROJECT_FIXTURE, name: undefined }],
-    ['invalid attribute list', { ...PROJECT_FIXTURE, testIdAttributes: 'data-testid' }],
     ['invalid instruction', { ...PROJECT_FIXTURE, instruction: { text: 'Unexpected shape' } }],
   ])('rejects %s before printing a successful result', async (_label, body) => {
     const out: string[] = [];
@@ -791,8 +833,20 @@ describe('project read response validation', () => {
     expect(result).toEqual(body);
     expect(JSON.parse(out[0]!)).toEqual(body);
     expect(result).not.toHaveProperty('targetUrl');
-    expect(result).not.toHaveProperty('testIdAttributes');
     expect(result).not.toHaveProperty('orgName');
+  });
+
+  it('passes a server-sent testIdAttributes through in JSON and prints no line for it in text', async () => {
+    const body = { ...PROJECT_FIXTURE, testIdAttributes: ['data-qa'] };
+    for (const output of ['json', 'text'] as const) {
+      const out: string[] = [];
+      await runGet(
+        { profile: 'default', output, debug: false, projectId: PROJECT_FIXTURE.id },
+        { ...makeCreds(), fetchImpl: makeFetch(() => ({ body })), stdout: line => out.push(line) },
+      );
+      if (output === 'json') expect(JSON.parse(out[0]!)).toEqual(body);
+      else expect(out.join('\n')).not.toMatch(/testId|data-qa/);
+    }
   });
 });
 
@@ -1208,7 +1262,11 @@ describe('runCreate', () => {
           stderr: () => {},
         },
       ),
-    ).rejects.toMatchObject({ exitCode: 5, code: 'VALIDATION_ERROR' });
+    ).rejects.toMatchObject({
+      exitCode: 5,
+      code: 'VALIDATION_ERROR',
+      details: { field: 'name', reason: 'is required and must not be empty or whitespace-only' },
+    });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -1312,108 +1370,6 @@ describe('runUpdate', () => {
     expect(body.name).toBe('New Name');
     expect(stderrLines.join('\n')).not.toContain('idempotency-key');
   });
-
-  it('sends testIdAttributes as an ordered list; --clear sends null', async () => {
-    const { credentialsPath } = makeCreds();
-    const sentBodies: unknown[] = [];
-    const fetchImpl = (async (_input: Parameters<typeof fetch>[0], init: RequestInit = {}) => {
-      if (init.body) sentBodies.push(JSON.parse(init.body as string) as unknown);
-      return new Response(
-        JSON.stringify({ projectId: 'proj_abc', updatedFields: ['testIdAttributes'] }),
-        {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        },
-      );
-    }) as typeof fetch;
-    const deps = { credentialsPath, fetchImpl, stdout: () => {}, stderr: () => {} };
-    const base = {
-      profile: 'default',
-      output: 'json' as const,
-      debug: false,
-      projectId: 'proj_abc',
-    };
-
-    await runUpdate({ ...base, testIdAttributes: ['data-element', 'data-testid'] }, deps);
-    expect(sentBodies[0]).toEqual({ testIdAttributes: ['data-element', 'data-testid'] });
-
-    await runUpdate({ ...base, clearTestIdAttributes: true }, deps);
-    expect(sentBodies[1]).toEqual({ testIdAttributes: null });
-  });
-
-  it("translates an older backend's generic 400 into UNSUPPORTED when testIdAttributes was sent", async () => {
-    const { credentialsPath } = makeCreds();
-    const envelope = {
-      error: {
-        code: 'VALIDATION_ERROR',
-        message: 'Invalid request.',
-        nextAction:
-          'Field `body` is invalid: at least one field must be provided (name, targetUrl, username, password, instruction).',
-        requestId: 'cli_old_backend',
-        details: {
-          field: 'body',
-          reason:
-            'at least one field must be provided (name, targetUrl, username, password, instruction)',
-          accepted: ['name', 'targetUrl', 'username', 'password', 'instruction'],
-        },
-      },
-    };
-    const fetchImpl = (async () =>
-      new Response(JSON.stringify(envelope), {
-        status: 400,
-        headers: { 'content-type': 'application/json' },
-      })) as unknown as typeof fetch;
-    const deps = { credentialsPath, fetchImpl, stdout: () => {}, stderr: () => {} };
-    await expect(
-      runUpdate(
-        {
-          profile: 'default',
-          output: 'json',
-          debug: false,
-          projectId: 'proj_abc',
-          testIdAttributes: ['data-element'],
-        },
-        deps,
-      ),
-    ).rejects.toMatchObject({
-      code: 'UNSUPPORTED',
-      details: { reason: 'test_id_attributes_unsupported_backend' },
-    });
-    // The same 400 without our flag in play stays a plain VALIDATION_ERROR.
-    await expect(
-      runUpdate(
-        { profile: 'default', output: 'json', debug: false, projectId: 'proj_abc', name: 'x' },
-        deps,
-      ),
-    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
-  });
-
-  it('rejects --test-id-attributes together with --clear-test-id-attributes before any request', async () => {
-    const { credentialsPath } = makeCreds();
-    const fetchImpl = vi.fn(async () => {
-      throw new Error('should not be called');
-    });
-    await expect(
-      runUpdate(
-        {
-          profile: 'default',
-          output: 'json',
-          debug: false,
-          projectId: 'proj_abc',
-          testIdAttributes: ['data-element'],
-          clearTestIdAttributes: true,
-        },
-        {
-          credentialsPath,
-          fetchImpl: fetchImpl as unknown as typeof fetch,
-          stdout: () => {},
-          stderr: () => {},
-        },
-      ),
-    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR', exitCode: 5 });
-    expect(fetchImpl).not.toHaveBeenCalled();
-  });
-
   it('P7 — exits 5 VALIDATION_ERROR when no mutable flag is supplied', async () => {
     const { credentialsPath } = makeCreds();
     const fetchImpl = vi.fn(async () => {
@@ -1832,22 +1788,6 @@ describe('dogfood 2026-06-30 — whitespace-only --name is rejected', () => {
         { credentialsPath, fetchImpl: makeFetch(noNetwork), stdout: () => {}, stderr: () => {} },
       ),
     ).rejects.toMatchObject({ code: 'VALIDATION_ERROR', exitCode: 5 });
-  });
-});
-
-describe('parseTestIdAttributesFlag', () => {
-  it('splits, trims, de-duplicates and keeps priority order', () => {
-    expect(
-      parseTestIdAttributesFlag(' data-element, data-testid ,data-element', 'test-id-attributes'),
-    ).toEqual(['data-element', 'data-testid']);
-  });
-
-  it('rejects invalid attribute names and empty lists with a VALIDATION_ERROR', () => {
-    for (const raw of ['bad name', '[data-element]', '', ' , ']) {
-      expect(() => parseTestIdAttributesFlag(raw, 'test-id-attributes')).toThrowError(
-        expect.objectContaining({ code: 'VALIDATION_ERROR' }),
-      );
-    }
   });
 });
 

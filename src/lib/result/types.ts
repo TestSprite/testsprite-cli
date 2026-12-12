@@ -96,6 +96,12 @@ export interface ResultDetail {
   trace?: string | null;
   /** A backend test's captured output; null for a frontend test, absent from an older backend. */
   apiOutput?: string | null;
+  /**
+   * The run's script: for a frontend test, the run written out as a Playwright
+   * script, a record of that one run. Null when the run stored none, absent
+   * from an older backend.
+   */
+  code?: string | null;
   videoUrl: string | null;
   envId: string | null;
   created: string;
@@ -106,6 +112,15 @@ export interface ResultDetail {
   steps: ResultStep[];
   /** The sign-in run behind a result blocked at sign-in; null for every other result. */
   signIn: ResultSignIn | null;
+}
+
+/**
+ * The script a result holds, or null: an older backend sends no `code`, and a
+ * run that wrote no script stores null or an empty one.
+ */
+export function scriptOf(result: Pick<ResultDetail, 'code'>): string | null {
+  const { code } = result;
+  return code === undefined || code === null || code.trim() === '' ? null : code;
 }
 
 export interface ResultStep {

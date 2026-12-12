@@ -97,7 +97,7 @@ testsprite result get <result-id> --out .testsprite/results/<result-id>   # evid
 ```
 
 Read the result of the run you verify, not an older one (`result list --test
-<test-id>` lists them). `--out` writes `result.json`, the video and `steps/`, and
+<test-id>` lists them). `--out` writes `result.json`, `script.py`, the video and `steps/`, and
 replaces those in an existing dir: one dir per result. Report verdict and links.
 
 Exits: 0 passed; 1 failed/blocked/cancelled; 3 auth/scope; 4 not found;

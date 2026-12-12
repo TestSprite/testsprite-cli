@@ -34,7 +34,7 @@ const REMOVED_COMMANDS: Readonly<Record<string, ReadonlyMap<string, string>>> = 
     ['diff', 'there is no replacement; compare two `result get` outputs'],
     [
       'code',
-      'view the stored test code in the Portal; change it through the project\'s agent: testsprite plan "<test> should ...", then testsprite apply',
+      'a run\'s script is in its result: testsprite result get <result-id> --out <dir> writes script.py; change a test through the project\'s agent: testsprite plan "<test> should ...", then testsprite apply',
     ],
     ['create', WRITE_TESTS],
     ['create-batch', WRITE_TESTS],
@@ -113,7 +113,7 @@ const LOCAL_ENVIRONMENT =
   'the address lives on the environment: testsprite project env create --project <project-id> --name local --url http://localhost:<port>, then testsprite run <test-id...> --env local (no flag when it is the default) opens the tunnel';
 
 /** The options removed in 0.18.0, by the command that took them, and what replaced them. */
-const REMOVED_OPTIONS_0_18 = new Map<string, string>([
+const REMOVED_IN_0_18: ReadonlyArray<[string, string]> = [
   ['run --local', LOCAL_ENVIRONMENT],
   [
     'run --local-host',
@@ -123,7 +123,7 @@ const REMOVED_OPTIONS_0_18 = new Map<string, string>([
     'run --target-url',
     "a run's address is its environment's: testsprite project env create --project <project-id> --name <name> --url <url>, then testsprite run <test-id...> --env <name>; for a pull request preview, testsprite ci run --env <name> --target-url <url>",
   ],
-]);
+];
 
 /** The commands that took `--idempotency-key` until 0.19.0. */
 const IDEMPOTENCY_KEY_COMMANDS: ReadonlySet<string> = new Set([
@@ -156,7 +156,7 @@ const NO_SAVE_REFUSAL =
   'there is no replacement: an environment is saved whether or not its port answers, with a warning when it does not, so drop the option';
 
 /** The options removed in 0.19.0, by the command that took them, and what replaced them. */
-const REMOVED_OPTIONS_0_19 = new Map<string, string>([
+const REMOVED_IN_0_19: ReadonlyArray<[string, string]> = [
   ['project env create --local', LOOPBACK_URL],
   ['project env create --local-host', LOOPBACK_URL],
   ['project env update --local', LOOPBACK_URL.replace('create --name local', 'update <name>')],
@@ -172,10 +172,20 @@ const REMOVED_OPTIONS_0_19 = new Map<string, string>([
     'run --no-cancel-on-interrupt',
     'there is no replacement: when a tunnel this command opened closes, the CLI asks the server to cancel the runs still using it and reports the outcome, so drop the option',
   ],
-]);
+];
 
-/** Each removed option, by the command that took it, and what replaced it. */
-const REMOVED_OPTIONS = new Map<string, string>([
+const NO_TEST_ID_ATTRIBUTES =
+  "there is no replacement: the CLI no longer sets a project's test-id attributes, so drop the option";
+
+/** The options removed in 0.20.0, by the command that took them, and what replaced them. */
+const REMOVED_IN_0_20: ReadonlyArray<[string, string]> = [
+  ['project create --test-id-attributes', NO_TEST_ID_ATTRIBUTES],
+  ['project update --test-id-attributes', NO_TEST_ID_ATTRIBUTES],
+  ['project update --clear-test-id-attributes', NO_TEST_ID_ATTRIBUTES],
+];
+
+/** The options removed in 0.17.0, by the command that took them, and what replaced them. */
+const REMOVED_IN_0_17: ReadonlyArray<[string, string]> = [
   ...ENVIRONMENT_OPTIONS.map((option): [string, string] => [
     `project create ${option}`,
     ENV_CREATE,
@@ -195,7 +205,27 @@ const REMOVED_OPTIONS = new Map<string, string>([
   ['test list --status', NO_RESULT_ON_A_CASE],
   ['test list --env', NO_RESULT_ON_A_CASE],
   ['test list --created-from', NO_RESULT_ON_A_CASE],
-]);
+];
+
+/**
+ * Every removed option, as `<command> <option>`, with the release that removed
+ * it and what replaced it.
+ */
+const REMOVED_OPTIONS: ReadonlyMap<string, { version: string; replacement: string }> = new Map(
+  (
+    [
+      ['0.17.0', REMOVED_IN_0_17],
+      ['0.18.0', REMOVED_IN_0_18],
+      ['0.19.0', REMOVED_IN_0_19],
+      ['0.20.0', REMOVED_IN_0_20],
+    ] as const
+  ).flatMap(([version, options]) =>
+    options.map(([option, replacement]): [string, { version: string; replacement: string }] => [
+      option,
+      { version, replacement },
+    ]),
+  ),
+);
 
 /**
  * The options `test run`, `test rerun` and `testlist run` took that root `run`
@@ -267,12 +297,8 @@ export function removedOptionPointer(commandPath: string, message: string): stri
     return `\`${commandPath} --idempotency-key\` was removed in 0.19.0; drop the option`;
   const notOnRun = commandPath === 'run' ? NOT_ON_RUN.get(option) : undefined;
   if (notOnRun !== undefined) return `\`run\` takes no \`${option}\`; ${notOnRun}`;
-  const latest = REMOVED_OPTIONS_0_19.get(`${commandPath} ${option}`);
-  if (latest !== undefined) return `\`${commandPath} ${option}\` was removed in 0.19.0; ${latest}`;
-  const recent = REMOVED_OPTIONS_0_18.get(`${commandPath} ${option}`);
-  if (recent !== undefined) return `\`${commandPath} ${option}\` was removed in 0.18.0; ${recent}`;
-  const replacement = REMOVED_OPTIONS.get(`${commandPath} ${option}`);
-  return replacement === undefined
+  const removed = REMOVED_OPTIONS.get(`${commandPath} ${option}`);
+  return removed === undefined
     ? undefined
-    : `\`${commandPath} ${option}\` was removed in 0.17.0; ${replacement}`;
+    : `\`${commandPath} ${option}\` was removed in ${removed.version}; ${removed.replacement}`;
 }

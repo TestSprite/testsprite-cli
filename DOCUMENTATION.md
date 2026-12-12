@@ -1,10 +1,11 @@
 # `testsprite` CLI — Documentation
 
-This guide covers TestSprite CLI 0.17. Start with the [quickstart](./README.md#quickstart) to run your first test. For commands supported by an older install, check `testsprite --version` and use the [0.16 reference](https://github.com/TestSprite/testsprite-cli/blob/v0.16.0/DOCUMENTATION.md).
+This guide covers TestSprite CLI 0.17. Start with the [quickstart](./README.md#quickstart) to run your first test. TestSprite supports CLI 0.17.0 and later; see [Supported versions](#supported-versions). To move scripts written for an older install, see [Upgrading from 0.16](#upgrading-from-016); the [0.16 reference](https://github.com/TestSprite/testsprite-cli/blob/v0.16.0/DOCUMENTATION.md) describes the commands those scripts call.
 
 ## Contents
 
 - [Install & verify](#install--verify)
+  - [Supported versions](#supported-versions)
 - [Upgrading from 0.16](#upgrading-from-016)
 - [Manual setup](#manual-setup)
 - [The complete agent loop](#the-complete-agent-loop)
@@ -52,6 +53,19 @@ testsprite --help
 ```
 
 Every other command needs an API key; `testsprite doctor` checks the key and the connection once one is configured.
+
+### Supported versions
+
+TestSprite supports CLI **0.17.0 and later**. Check the installed version and upgrade an older one:
+
+```bash
+testsprite --version
+npm install -g @testsprite/testsprite-cli@latest
+```
+
+CLI versions below 0.17.0 stop working on **January 15, 2027**. Until then, an older CLI prints a one-line notice in an interactive terminal (a `::warning::` annotation under GitHub Actions, from 0.12.0); a script, a coding agent or `--output json` sees nothing. From that date, every command exits `14` with `CLIENT_TOO_OLD`, the two versions and the upgrade command, and no retry helps.
+
+Commands changed in 0.17.0, so upgrade the scripts, CI jobs and agent skills along with the binary: see [Upgrading from 0.16](#upgrading-from-016). A CI job that installs a pinned version needs the pin raised; a workflow written by `ci init github` installs `@latest`.
 
 ## Upgrading from 0.16
 
@@ -227,6 +241,8 @@ Common flags:
 - `--page-size <n>` — server hint for items per page; the cursor token comes back in `nextToken`. Passing `--page-size` without `--max-items` returns a single page.
 - `--starting-token <token>` — opaque cursor from a previous response.
 - `--max-items <n>` — client-side cap on total items across auto-paged pages.
+- `--sort <created|name>` — sort by creation time (default) or by name.
+- `--order <asc|desc>` — sort direction. Default: `desc` for `created` (newest first), `asc` for `name`. A `--starting-token` continues the ordering it was issued for; to change the ordering, start the list again without a token. The token marks a position in the list, so a project created or deleted between two pages can repeat or skip a row on the next one.
 
 For an org-scoped API key, the text table gains an `ORG` column (project owning organization) whenever at least one row carries org attribution; a personal key or a page with no org data keeps the legacy column set unchanged. `--output json` always includes `orgId`/`orgName` when the backend supplies them.
 
@@ -268,7 +284,7 @@ Get one test case by id, with its steps. Test ids come from `test list` (and fro
 testsprite test get "$TEST_ID" --output json
 ```
 
-Generated test code is inspected in the Portal. The CLI has no stored-code reader.
+A run's script is read from its result: `testsprite result get <result-id> --out <dir>` writes it as `script.py` (below).
 
 #### `testsprite result list (--run <run-id> | --test <test-id>)`
 
@@ -299,7 +315,11 @@ The text output of `result list` and `result get` shows `QUEUED` while a result 
 
 #### `testsprite result get <result-id>`
 
-One result: the verdict, the error, its cause and fix, the failed step with its screenshot, the step count and the video; a result blocked at sign-in also shows the sign-in run (`signIn`). A backend test also shows its Python traceback (`trace`: the last 20 lines, at most their last 2,000 characters) and its captured output (`apiOutput`: the first 20 lines, at most their first 2,000 characters); when one is cut, a line says what was left out, above the traceback (`(N earlier lines and M characters: …)`) and below the output (`(N more lines: …)`). Both are `null` for a frontend test. A scheduled or test-list backend run has no `trace`: its traceback is in `error`, which is printed in full. `--output json` adds every step, and both in full. Exit `0` whatever the verdict; `4` when the result is not found.
+One result: the verdict, the error, its cause and fix, the failed step with its screenshot, the step count and the video; a result blocked at sign-in also shows the sign-in run (`signIn`). A backend test also shows its Python traceback (`trace`: the last 20 lines, at most their last 2,000 characters) and its captured output (`apiOutput`: the first 20 lines, at most their first 2,000 characters); when one is cut, a line says what was left out, above the traceback (`(N earlier lines and M characters: …)`) and below the output (`(N more lines: …)`). Both are `null` for a frontend test. A scheduled or test-list backend run has no `trace`: its traceback is in `error`, which is printed in full. `--output json` adds every step, and both in full.
+
+The run's script (`code`) is not printed: text says how many lines it has (`script: 42 lines (…)`), `--output json` carries it whole, and `--out` writes it as `script.py`. For a frontend test it is the run written out as a Playwright script in Python: a record of that one run, for reading and for reproducing it by hand, not a maintained test. `null` when the run stored none.
+
+Exit `0` whatever the verdict; `4` when the result is not found.
 
 ```bash
 testsprite result get "$RESULT_ID"
@@ -313,12 +333,13 @@ With `--out <dir>` it downloads instead of printing, and stdout lists what it wr
 | In `<dir>`                                         | What                                                                                        |
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------- |
 | `result.json`                                      | the result, each signed link replaced by the file it was written to (`null` if not written) |
+| `script.py`                                        | the run's script (`code`), when the result has one                                          |
 | `video.<mp4\|webm\|mov\|mkv\|avi>`                 | the run's video                                                                             |
 | `steps/001.png`, `steps/001.html`, …               | each step's screenshot and page, by position                                                |
 | `sign-in/video.<ext>`, `sign-in/steps/001.html`, … | a result blocked at sign-in: the sign-in run's video and steps                              |
 
 - Raw HTML snapshots can contain credentials in form values. Exporting under `.testsprite/` creates its default `.gitignore` before the download. Existing ignore rules are preserved. For a custom export path, check which files Git can stage.
-- **Use one directory per result**, such as `.testsprite/results/<result-id>`. In an existing `<dir>`, `result.json`, `video.<mp4|webm|mov|mkv|avi>`, `steps/` and `sign-in/` are **deleted and replaced** once the download ends; every other file is kept. Never pass `--out .` or a shared folder. `<dir>` is created if missing, and a symlinked `<dir>` is followed, so do not point it at a path a checkout could plant.
+- **Use one directory per result**, such as `.testsprite/results/<result-id>`. In an existing `<dir>`, `result.json`, `script.py`, `video.<mp4|webm|mov|mkv|avi>`, `steps/` and `sign-in/` are **deleted and replaced** once the download ends; every other file is kept. Never pass `--out .` or a shared folder. `<dir>` is created if missing, and a symlinked `<dir>` is followed, so do not point it at a path a checkout could plant.
 - `--failed-only` keeps the failed steps and one step on each side (every step when none failed); the videos are always downloaded. Without `--out` it is exit 5.
 - The files are staged in `<dir>/.testsprite-partial-<random>/` and moved in at the end, so Ctrl-C keeps the earlier download. A process killed outright (SIGKILL) can leave that directory behind; delete it.
 - Only `https` links are downloaded. A link with another scheme, or one whose host is written as `localhost` or a local or private IP address, is listed under `failed` without being requested.
@@ -334,9 +355,7 @@ Require the `write:projects` scope. Tests themselves are written by the project'
 
 A project is a name, a type (`frontend` or `backend`) and the settings its agent writes tests with. Where the app runs — URL, test account, sign-in — is an [environment](#testsprite-project-env-list--get--create--update--delete--set-default): create one with `project env create` after the project. A project with no environment cannot run (`no-target-resolvable`), and the first environment you create becomes its default. Projects have **no description field**; descriptions live on tests.
 
-`project create` takes `--type`, `--name`, `--instruction` and `--test-id-attributes`; `project update` takes `--name`, `--instruction`, `--test-id-attributes` and `--clear-test-id-attributes`. `--instruction <text>` is extra guidance for the project's agent, on both project types.
-
-`--test-id-attributes <list>` (also on `project create`) is the project's locator attribute priority list: a comma-separated, ordered set of DOM attributes your app uses as stable test hooks (e.g. `data-element,data-testid`). The execution engine tries them in that order before any other locator strategy when it exports test code, so a tagged element is exported as `page.locator('[data-element="nav.team-selector.trigger-btn"]')`; an attribute whose value is not unique on the page is skipped. `--clear-test-id-attributes` removes the list (engine default: `data-testid`). An older project that does not support the list answers `PRECONDITION_FAILED` (`test_id_attributes_native_only`). Against a backend that predates the field, the CLI answers `UNSUPPORTED` (exit 7, `test_id_attributes_unsupported_backend`) instead of passing through the server's generic 400.
+`project create` takes `--type`, `--name` and `--instruction`; `project update` takes `--name` and `--instruction`. `--instruction <text>` is extra guidance for the project's agent, on both project types.
 
 ```bash
 testsprite project create --type frontend --name "Checkout"
@@ -347,7 +366,6 @@ Set `PROJECT_ID` to the ID printed by this command for `project update`; the fol
 ```bash
 testsprite project env create --name default --url https://staging.example.com
 testsprite project update "$PROJECT_ID" --name "Checkout redesign"
-testsprite project update "$PROJECT_ID" --test-id-attributes data-element,data-testid
 ```
 
 **Bootstrap a local frontend project.** Start your app and set `PORT` to its listening port. Create a project for the app.
@@ -530,11 +548,13 @@ testsprite reject "split the coupon test: one for the limit, one for expired cod
 # Reply to a text message from the agent, follow its work, or stop it
 testsprite reply "use the qa-admin account for the admin pages"
 testsprite status --wait
+testsprite status --list               # every conversation of yours on the project, most recent first
 testsprite stop
 testsprite discard                     # drop the task and release what it holds unsaved
 ```
 
 - **Which project and conversation.** `--project` defaults to `TESTSPRITE_PROJECT_ID`, else the one last used in this folder; `--conversation` defaults to the one last started from this folder. `project create` makes the project it creates the one this folder uses. A command that takes the project from the folder says so on stderr: `Project: <name> (<id>), the one last used in this folder; pass --project for another.`
+- **Listing conversations.** `status --list` prints all of them, reading every page before it prints; `--max-items` bounds that. `--page-size`, `--starting-token` and `--max-items` page it, same shape as `project list`: `--page-size` alone prints one page and a `nextToken` line when more exist. `plan` counts every earlier conversation that still waits for an `apply` or `reject`, however old, and names the three most recent.
 - **Waiting.** Each command follows the agent until it needs you (a proposal or a reply), printing its progress on stderr. In a terminal there is no limit; otherwise it stops following after 540 seconds (`--timeout <seconds>`), and the agent keeps working — pick it up with `testsprite status --wait`. `--no-wait` returns as soon as the agent has the request.
 - **Environment.** A conversation is not tied to an environment. The agent works on the project's default; to have it work on another, name it in your request (`plan "cover checkout on the staging environment"`). Each run the agent proposes names the environment it goes to. For an environment on this machine, the agent reaches the app through a tunnel: when it asks for one, run `testsprite tunnel start` in another terminal and `testsprite reply "The tunnel is running."`. Run what it saves with `run <test-id> --env <name>`.
 - **What `apply` returns.** The saved test ids (`applied.tests` in JSON) and a `prSummary` you can paste into a pull request description.
@@ -1299,7 +1319,8 @@ check is skipped in CI, when stderr is not a TTY, under `--output json` /
 a `--dry-run` preview, and entirely when `TESTSPRITE_NO_UPDATE_NOTIFIER` is set. Any
 failure is silent: the notice can never break or delay a command. Target reachability probes and local tunnels also connect to their respective endpoints.
 
-Separately, the backend advertises its **minimum supported CLI version** on
+Separately, the backend advertises its **minimum supported CLI version**
+(0.17.0; see [Supported versions](#supported-versions)) on
 every `/api/cli/v1` response. When the running CLI is below that floor, a
 one-line upgrade advisory is printed to stderr (same opt-outs as the update
 notice; it never changes the exit status). Under GitHub Actions

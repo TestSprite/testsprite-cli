@@ -464,6 +464,13 @@ describe('result get', () => {
     expect(JSON.parse(asJson.stdout.join('\n'))).toEqual(DETAIL);
   });
 
+  it("prints the run's script whole in JSON, as the server sent it", async () => {
+    const withScript = { ...DETAIL, code: 'import asyncio\nawait page.goto("/checkout")\n' };
+    const h = harness(() => json(withScript));
+    await h.run('--output', 'json', 'result', 'get', 'r1');
+    expect(JSON.parse(h.stdout.join('\n'))).toEqual(withScript);
+  });
+
   it('a read exits 0 whatever the verdict', async () => {
     const h = harness();
     await expect(h.run('result', 'get', 'r1')).resolves.toBeDefined();
@@ -530,6 +537,7 @@ describe('result get', () => {
       const parsed = JSON.parse(asJson.stdout.join('\n'));
       expect(parsed).not.toHaveProperty('trace');
       expect(parsed).not.toHaveProperty('apiOutput');
+      expect(parsed).not.toHaveProperty('code');
     });
   });
 });

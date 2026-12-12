@@ -54,7 +54,7 @@ If you find `testsprite` useful, a GitHub Star ⭐️ would be greatly appreciat
 
 ## Quickstart
 
-You need Node.js 20.19+ on the 20.x line, 22.13+ on 22.x, or 24 or later. [Using 0.16? Read its command reference.](https://github.com/TestSprite/testsprite-cli/blob/v0.16.0/DOCUMENTATION.md)
+You need Node.js 20.19+ on the 20.x line, 22.13+ on 22.x, or 24 or later. TestSprite supports CLI **0.17.0 and later**, and older versions stop working on **January 15, 2027**: check yours with `testsprite --version`, and if it is older, upgrade with `npm install -g @testsprite/testsprite-cli@latest` and read [Upgrading from 0.16](./DOCUMENTATION.md#upgrading-from-016).
 
 From your app's repository, install the CLI and run setup. It prompts for your [workspace API key](https://www.testsprite.com/dashboard-v3/settings/apikey) and installs the skills for the coding agents it detects.
 

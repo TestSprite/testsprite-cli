@@ -614,13 +614,9 @@ const ENTRIES: SampleEntry[] = [
       released: ['/test-cases/CHK-002.md'],
     },
   ),
-  // The single-project read carries the project-level test-id attribute list
-  // (present-and-null contract, see `CliProject.testIdAttributes`); the list
-  // row above deliberately omits it.
   entry('getProject', 'GET', '/projects/{projectId}', {
     ...checkoutProject,
     instruction: 'Use the staging account for checkout tests.',
-    testIdAttributes: ['data-element', 'data-testid'],
   } satisfies CliProject),
   // P6 — POST /projects (create project). The id uses a stable dry-run
   // sentinel so agents can see a coherent field shape without a real key.

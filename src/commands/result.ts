@@ -81,15 +81,15 @@ export function createResultCommand(deps: ResultDeps = {}): Command {
     .summary('Read one result: verdict, cause, failed step')
     .description(
       "Read one result: its verdict, error, cause and fix, the failed step's screenshot and\n" +
-        "the video. A result is one test's part of a run, printed as resultId. Every step is\n" +
-        'in --output json.\n' +
+        "the video. A result is one test's part of a run, printed as resultId. Every step,\n" +
+        "and the run's script (code), are in --output json.\n" +
         '\nWith --out <dir>, download it instead: result.json (the result, each link replaced\n' +
-        "by the file it was written to), the video, and each step's screenshot and page as\n" +
-        'steps/001.png, steps/001.html, ...; a result blocked at sign-in adds the sign-in\n' +
-        "run's video and steps under sign-in/. <dir> is created if missing. In an existing\n" +
-        '<dir>, result.json, video.<mp4|webm|mov|mkv|avi>, steps/ and sign-in/ are replaced\n' +
-        'once the download ends, and every other file is left alone; a file that fails keeps\n' +
-        'the copy an earlier download of the same result left.\n' +
+        "by the file it was written to), the run's script as script.py, the video, and each\n" +
+        "step's screenshot and page as steps/001.png, steps/001.html, ...; a result blocked at\n" +
+        "sign-in adds the sign-in run's video and steps under sign-in/. <dir> is created if\n" +
+        'missing. In an existing <dir>, result.json, script.py, video.<mp4|webm|mov|mkv|avi>,\n' +
+        'steps/ and sign-in/ are replaced once the download ends, and every other file is left\n' +
+        'alone; a file that fails keeps the copy an earlier download of the same result left.\n' +
         '\nExit codes:\n' +
         '   0  read, whatever the verdict (with --out: every file written)\n' +
         '   3  auth error\n' +
@@ -99,7 +99,7 @@ export function createResultCommand(deps: ResultDeps = {}): Command {
     )
     .option(
       '--out <dir>',
-      "write the result and its evidence (video, each step's files) into <dir>",
+      "write the result and its evidence (script, video, each step's files) into <dir>",
     )
     .option(
       '--failed-only',

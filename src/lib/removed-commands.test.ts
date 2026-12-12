@@ -50,7 +50,7 @@ describe('removedCommandPointer', () => {
     [
       'test',
       'code',
-      '`test code` was removed in 0.17.0; view the stored test code in the Portal; change it through the project\'s agent: testsprite plan "<test> should ...", then testsprite apply',
+      '`test code` was removed in 0.17.0; a run\'s script is in its result: testsprite result get <result-id> --out <dir> writes script.py; change a test through the project\'s agent: testsprite plan "<test> should ...", then testsprite apply',
     ],
     // The commands that wrote tests.
     ['test', 'create', `\`test create\` was removed in 0.17.0; ${WRITE}`],
@@ -171,6 +171,15 @@ describe('removedOptionPointer', () => {
       command,
       '--skip-preflight',
       `\`${command} --skip-preflight\` was removed in 0.17.0; there is no replacement: a project takes no address, and saving an environment never depends on its port answering, so drop the option`,
+    ]),
+    ...[
+      ['project create', '--test-id-attributes'],
+      ['project update', '--test-id-attributes'],
+      ['project update', '--clear-test-id-attributes'],
+    ].map(([command, option]) => [
+      command,
+      option,
+      `\`${command} ${option}\` was removed in 0.20.0; there is no replacement: the CLI no longer sets a project's test-id attributes, so drop the option`,
     ]),
     ...['--status', '--env', '--created-from'].map(option => [
       'test list',

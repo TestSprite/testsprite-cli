@@ -7,7 +7,7 @@ import {
 import { resolveProfileName } from '../lib/config.js';
 import { readRepository, runGit, type Git } from '../lib/conversation/change.js';
 import { rememberProject } from '../lib/conversation/context.js';
-import { ApiError } from '../lib/errors.js';
+import { ApiError, localValidationError } from '../lib/errors.js';
 import { firstSuiteNextSteps } from '../lib/first-suite-hint.js';
 import type { FetchImpl, HttpClient } from '../lib/http.js';
 import { type ShutdownHandle } from '../lib/interrupt.js';
@@ -24,6 +24,7 @@ import { renderTextTable, resolveTextColumns, type TextTableColumn } from '../li
 import {
   fetchSinglePage,
   paginate,
+  parsePagingNumber,
   validatePaginationFlags,
   type FetchPageArgs,
   type Page,
@@ -54,53 +55,6 @@ export interface CliProject {
   environmentCount?: number;
   /** Project detail only. Null when unset, absent on older servers. */
   instruction?: string | null;
-  /**
-   * Project-level test-id attribute priority list (e.g. `['data-element',
-   * 'data-testid']`). The execution engine tries these DOM attributes, in
-   * order, before any other locator strategy when it exports test code, so
-   * customers who tag their UI with their own attribute get
-   * `page.locator('[data-element="…"]')` locators. Absent on older backends;
-   * `null`/empty means "not configured" (engine default: `data-testid`).
-   */
-  testIdAttributes?: string[] | null;
-}
-
-/** Attribute names are interpolated into CSS selectors by the engine — keep them plain. */
-const TEST_ID_ATTRIBUTE_NAME = /^[A-Za-z_][\w.:-]*$/;
-const TEST_ID_ATTRIBUTES_MAX = 10;
-
-/**
- * Parse `--test-id-attributes <list>`: a comma-separated, ordered list of DOM
- * attribute names. Trims, drops empties and duplicates (first occurrence
- * wins — order is the priority), rejects invalid names. Exported for tests.
- */
-export function parseTestIdAttributesFlag(raw: string, flagName: string): string[] {
-  const seen = new Set<string>();
-  const attrs: string[] = [];
-  for (const part of raw.split(',')) {
-    const name = part.trim();
-    if (!name) continue;
-    if (name.length > 64 || !TEST_ID_ATTRIBUTE_NAME.test(name)) {
-      throw localValidationError(
-        `--${flagName}: '${name}' is not a valid attribute name (letters, digits, '_', '-', '.', ':'; must not start with a digit).`,
-      );
-    }
-    if (!seen.has(name)) {
-      seen.add(name);
-      attrs.push(name);
-    }
-  }
-  if (attrs.length === 0) {
-    throw localValidationError(
-      `--${flagName} needs at least one attribute name, e.g. --${flagName} data-element,data-testid`,
-    );
-  }
-  if (attrs.length > TEST_ID_ATTRIBUTES_MAX) {
-    throw localValidationError(
-      `--${flagName} accepts at most ${TEST_ID_ATTRIBUTES_MAX} attribute names.`,
-    );
-  }
-  return attrs;
 }
 
 export interface ProjectDeps {
@@ -125,6 +79,17 @@ interface ListOptions extends CommonOptions {
   maxItems?: number;
   columns?: string;
   noHeader?: boolean;
+  sort?: string;
+  order?: string;
+}
+
+const LIST_SORTS = ['created', 'name'] as const;
+const LIST_ORDERS = ['asc', 'desc'] as const;
+type ListSort = (typeof LIST_SORTS)[number];
+type ListOrder = (typeof LIST_ORDERS)[number];
+
+function oneOf<T extends string>(accepted: readonly T[], value: string): value is T {
+  return (accepted as readonly string[]).includes(value);
 }
 
 export async function runList(
@@ -141,6 +106,13 @@ export async function runList(
   if (opts.output === 'text') {
     resolveTextColumns(opts.columns, PROJECT_LIST_COLUMNS);
   }
+  if (opts.sort !== undefined && !oneOf(LIST_SORTS, opts.sort)) {
+    throw localValidationError('sort', `must be one of ${LIST_SORTS.join(', ')}`, LIST_SORTS);
+  }
+  if (opts.order !== undefined && !oneOf(LIST_ORDERS, opts.order)) {
+    throw localValidationError('order', `must be one of ${LIST_ORDERS.join(', ')}`, LIST_ORDERS);
+  }
+  const ordering: { sort?: ListSort; order?: ListOrder } = { sort: opts.sort, order: opts.order };
   const client = makeClient(opts, deps);
 
   // When the user explicitly passed a page-size flag and did NOT ask
@@ -150,7 +122,7 @@ export async function runList(
 
   const fetchPage = async ({ pageSize, cursor }: FetchPageArgs) =>
     client.get<Page<CliProject>>('/projects', {
-      query: { pageSize, cursor },
+      query: { ...ordering, pageSize, cursor },
       schema: CLI_PROJECT_LIST_SCHEMA,
     });
 
@@ -161,7 +133,7 @@ export async function runList(
       '/projects',
       paginationFlags.pageSize!,
       opts.startingToken,
-      {},
+      ordering,
       CLI_PROJECT_LIST_SCHEMA,
     );
   } else {
@@ -198,8 +170,6 @@ export interface CliCreateProjectRequest {
   type: 'frontend' | 'backend';
   name: string;
   instruction?: string;
-  /** Ordered test-id attribute list — see `CliProject.testIdAttributes`. */
-  testIdAttributes?: string[];
 }
 
 /**
@@ -237,7 +207,6 @@ interface CreateOptions extends CommonOptions {
   type: 'frontend' | 'backend';
   name: string;
   instruction?: string;
-  testIdAttributes?: string[];
 }
 
 export async function runCreate(
@@ -251,28 +220,20 @@ export async function runCreate(
   // Whitespace-only / empty rejection: a truthy `--name "   "` otherwise
   // creates a blank-named project on the backend.
   if (opts.name === undefined || opts.name.trim().length === 0) {
-    throw localValidationError('--name is required and must not be empty or whitespace-only');
+    throw localValidationError('name', 'is required and must not be empty or whitespace-only');
   }
   if (opts.name.length > 200) {
-    throw localValidationError('--name must be at most 200 characters');
+    throw localValidationError('name', 'must be at most 200 characters');
   }
 
   const body: CliCreateProjectRequest = {
     type: opts.type,
     name: opts.name,
     ...(opts.instruction !== undefined ? { instruction: opts.instruction } : {}),
-    ...(opts.testIdAttributes !== undefined ? { testIdAttributes: opts.testIdAttributes } : {}),
   };
 
   const client = makeClient(opts, deps);
-  let rawCreated: CliCreateProjectResponse;
-  try {
-    rawCreated = await client.post<CliCreateProjectResponse>('/projects', {
-      body,
-    });
-  } catch (err) {
-    throw translateUnsupportedTestIdAttributes(err, body.testIdAttributes !== undefined);
-  }
+  const rawCreated = await client.post<CliCreateProjectResponse>('/projects', { body });
   // Normalize whichever id field name the backend actually
   // sent onto BOTH `projectId` and `id`, so JSON consumers keyed on either
   // name keep working regardless of which one the live response used.
@@ -324,9 +285,6 @@ interface UpdateOptions extends CommonOptions {
   projectId: string;
   name?: string;
   instruction?: string;
-  /** Ordered test-id attribute list; `clearTestIdAttributes` sends `null` to unset. */
-  testIdAttributes?: string[];
-  clearTestIdAttributes?: boolean;
 }
 
 export async function runUpdate(
@@ -339,52 +297,34 @@ export async function runUpdate(
   // Reject a whitespace-only `--name` on update too (parity with create); name
   // stays optional here, so only validate when the flag is supplied.
   if (opts.name !== undefined && opts.name.trim().length === 0) {
-    throw localValidationError('--name must not be empty or whitespace-only');
+    throw localValidationError('name', 'must not be empty or whitespace-only');
   }
   if (opts.name !== undefined && opts.name.length > 200) {
-    throw localValidationError('--name must be at most 200 characters');
-  }
-  if (opts.testIdAttributes !== undefined && opts.clearTestIdAttributes) {
-    throw localValidationError(
-      '--test-id-attributes and --clear-test-id-attributes are mutually exclusive.',
-    );
+    throw localValidationError('name', 'must be at most 200 characters');
   }
   const mutableFields: Record<string, boolean> = {
     name: opts.name !== undefined,
     instruction: opts.instruction !== undefined,
-    testIdAttributes: opts.testIdAttributes !== undefined || opts.clearTestIdAttributes === true,
   };
   const presentFieldNames = Object.entries(mutableFields)
     .filter(([, present]) => present)
     .map(([field]) => field);
   if (presentFieldNames.length === 0) {
-    throw localValidationError(
-      'At least one mutable flag is required: --name, --instruction, --test-id-attributes, or ' +
-        '--clear-test-id-attributes.',
-    );
+    throw localValidationError('name', 'pass --name or --instruction');
   }
 
-  const bodyFields: Record<string, string | string[] | null | undefined> = {
+  const bodyFields: Record<string, string | undefined> = {
     name: opts.name,
     instruction: opts.instruction,
-    // `null` clears the list server-side (same convention as `test update --clear-step-timeout`).
-    testIdAttributes: opts.clearTestIdAttributes ? null : opts.testIdAttributes,
   };
   const body = Object.fromEntries(
     Object.entries(bodyFields).filter(([, v]) => v !== undefined),
-  ) as Record<string, string | string[] | null>;
+  ) as Record<string, string>;
   const client = makeClient(opts, deps);
-  let rawUpdated: CliUpdateProjectResponse;
-  try {
-    rawUpdated = await client.patch<CliUpdateProjectResponse>(
-      `/projects/${encodeURIComponent(opts.projectId)}`,
-      {
-        body,
-      },
-    );
-  } catch (err) {
-    throw translateUnsupportedTestIdAttributes(err, 'testIdAttributes' in body);
-  }
+  const rawUpdated = await client.patch<CliUpdateProjectResponse>(
+    `/projects/${encodeURIComponent(opts.projectId)}`,
+    { body },
+  );
   // Normalize whichever id field name the backend actually
   // sent onto BOTH `projectId` and `id`, so JSON consumers keyed on either
   // name keep working regardless of which one the live response used.
@@ -488,7 +428,7 @@ export function createProjectCommand(deps: ProjectDeps = {}): Command {
         '\nExit codes:\n' +
         '  0  success\n' +
         '  3  auth error\n' +
-        '  5  validation error (e.g., bad --page-size)\n' +
+        '  5  validation error (e.g., bad --page-size or --sort)\n' +
         ' 10  transport/network failure (UNAVAILABLE) — retry the command',
     )
     .option(
@@ -497,6 +437,11 @@ export function createProjectCommand(deps: ProjectDeps = {}): Command {
     )
     .option('--starting-token <token>', 'opaque cursor from a previous list response')
     .option('--max-items <n>', 'stop after this many items across auto-paged pages')
+    .option(`--sort <${LIST_SORTS.join('|')}>`, 'sort by creation time (default) or by name')
+    .option(
+      `--order <${LIST_ORDERS.join('|')}>`,
+      'sort direction (default: desc for created, newest first; asc for name)',
+    )
     .option(
       '--columns <list>',
       'select/reorder text table columns (comma-separated keys: id, name, type, from, org, url, created, defaultenv, envs)',
@@ -512,11 +457,13 @@ export function createProjectCommand(deps: ProjectDeps = {}): Command {
       await runList(
         {
           ...resolveCommonOptions(command, deps.env),
-          pageSize: parseFlag(cmdOpts.pageSize, 'page-size'),
+          pageSize: parsePagingNumber(cmdOpts.pageSize, 'page-size'),
           startingToken: cmdOpts.startingToken,
-          maxItems: parseFlag(cmdOpts.maxItems, 'max-items'),
+          maxItems: parsePagingNumber(cmdOpts.maxItems, 'max-items'),
           columns: cmdOpts.columns,
           noHeader: cmdOpts.header === false,
+          sort: cmdOpts.sort,
+          order: cmdOpts.order,
         },
         deps,
       );
@@ -539,18 +486,13 @@ export function createProjectCommand(deps: ProjectDeps = {}): Command {
       '--instruction <text>',
       'extra instructions: facts and rules the agent keeps in mind when it explores the app, writes tests or runs them',
     )
-    .option(
-      '--test-id-attributes <list>',
-      'comma-separated DOM attributes the engine should prefer as locators, highest priority first ' +
-        '(e.g. data-element,data-testid). Unique values are exported as page.locator(\'[attr="…"]\').',
-    )
     .addHelpText('after', GLOBAL_OPTS_HINT)
     .action(async (cmdOpts: CreateFlagOpts, command: Command) => {
-      if (!cmdOpts.type) throw localValidationError('--type is required (frontend|backend)');
-      if (!cmdOpts.name) throw localValidationError('--name is required');
+      if (!cmdOpts.type) throw localValidationError('type', 'is required (frontend|backend)');
+      if (!cmdOpts.name) throw localValidationError('name', 'is required');
       const type = cmdOpts.type as 'frontend' | 'backend';
       if (type !== 'frontend' && type !== 'backend') {
-        throw localValidationError('--type must be frontend or backend');
+        throw localValidationError('type', 'must be frontend or backend', ['frontend', 'backend']);
       }
       const common = resolveCommonOptions(command, deps.env);
       const created = await runCreate(
@@ -559,10 +501,6 @@ export function createProjectCommand(deps: ProjectDeps = {}): Command {
           type,
           name: cmdOpts.name,
           instruction: cmdOpts.instruction,
-          testIdAttributes:
-            cmdOpts.testIdAttributes !== undefined
-              ? parseTestIdAttributesFlag(cmdOpts.testIdAttributes, 'test-id-attributes')
-              : undefined,
         },
         deps,
       );
@@ -574,19 +512,9 @@ export function createProjectCommand(deps: ProjectDeps = {}): Command {
 
   project
     .command('update <project-id>')
-    .description("Update a project's name, extra instructions or test-id attributes")
+    .description("Update a project's name or extra instructions")
     .option('--name <name>', 'new project name')
     .option('--instruction <text>', 'replace the current instructions (read them with project get)')
-    .option(
-      '--test-id-attributes <list>',
-      'comma-separated DOM attributes the engine should prefer as locators, highest priority first ' +
-        '(e.g. data-element,data-testid); replaces the current list',
-    )
-    .option(
-      '--clear-test-id-attributes',
-      'remove the test-id attribute list (engine falls back to data-testid)',
-      false,
-    )
     .addHelpText('after', GLOBAL_OPTS_HINT)
     .action(async (projectId: string, cmdOpts: UpdateFlagOpts, command: Command) => {
       await runUpdate(
@@ -595,11 +523,6 @@ export function createProjectCommand(deps: ProjectDeps = {}): Command {
           projectId,
           name: cmdOpts.name,
           instruction: cmdOpts.instruction,
-          testIdAttributes:
-            cmdOpts.testIdAttributes !== undefined
-              ? parseTestIdAttributesFlag(cmdOpts.testIdAttributes, 'test-id-attributes')
-              : undefined,
-          clearTestIdAttributes: cmdOpts.clearTestIdAttributes,
         },
         deps,
       );
@@ -653,42 +576,24 @@ interface ListFlagOpts {
   maxItems?: string;
   columns?: string;
   header?: boolean;
+  sort?: string;
+  order?: string;
 }
 
 interface CreateFlagOpts {
   type?: string;
   name?: string;
   instruction?: string;
-  testIdAttributes?: string;
 }
 
 interface UpdateFlagOpts {
   name?: string;
   instruction?: string;
-  testIdAttributes?: string;
-  clearTestIdAttributes?: boolean;
 }
 
 interface DeleteFlagOpts {
   confirm?: boolean;
   dryRun?: boolean;
-}
-
-function parseFlag(raw: string | undefined, flagName: string): number | undefined {
-  if (raw === undefined) return undefined;
-  const n = Number(raw);
-  if (!Number.isFinite(n)) {
-    throw ApiError.fromEnvelope({
-      error: {
-        code: 'VALIDATION_ERROR',
-        message: 'Invalid request.',
-        nextAction: `Flag \`--${flagName}\` is invalid: must be an integer.`,
-        requestId: 'local',
-        details: { field: flagName, reason: 'must be an integer' },
-      },
-    });
-  }
-  return n;
 }
 
 function rememberCreated(projectId: string, deps: ProjectDeps): void {
@@ -844,14 +749,6 @@ function renderProjectText(p: CliProject): string {
       `envs:        ${count}${count !== undefined && count > 0 ? ` (list with: testsprite project env list --project ${terminalSafeLine(p.id)})` : ''}`,
     );
   }
-  // Presence-keyed: older backends don't report the field at all.
-  if ('testIdAttributes' in p) {
-    lines.push(
-      p.testIdAttributes && p.testIdAttributes.length > 0
-        ? `testIdAttrs: ${terminalSafeLine(p.testIdAttributes.join(', '))}  (locator priority, highest first)`
-        : `testIdAttrs: (not set — engine default data-testid; set with: testsprite project update ${terminalSafeLine(p.id)} --test-id-attributes <list>)`,
-    );
-  }
   return lines.join('\n');
 }
 
@@ -887,46 +784,4 @@ function renderDeleteText(r: CliDeleteProjectResponse): string {
     `projectId ${terminalSafeLine(r.projectId)}`,
     `deletedAt ${terminalSafeLine(r.deletedAt)}`,
   ].join('\n');
-}
-
-/**
- * A backend that predates the testIdAttributes field answers a PATCH/POST that
- * carries it with a generic 400 whose `details.accepted` list omits the field
- * ("at least one field must be provided …" — misleading, since a field WAS
- * provided). Translate that into an honest UNSUPPORTED so the user learns the
- * real cause instead of re-reading their own command.
- */
-function translateUnsupportedTestIdAttributes(
-  err: unknown,
-  sentTestIdAttributes: boolean,
-): unknown {
-  if (!sentTestIdAttributes || !(err instanceof ApiError) || err.code !== 'VALIDATION_ERROR')
-    return err;
-  const accepted = err.details?.accepted;
-  if (!Array.isArray(accepted) || accepted.includes('testIdAttributes')) return err;
-  return ApiError.fromEnvelope({
-    error: {
-      code: 'UNSUPPORTED',
-      message: 'This backend does not support test-id attributes yet.',
-      nextAction:
-        'The server accepted fields: ' +
-        accepted.join(', ') +
-        '. `--test-id-attributes` / `--clear-test-id-attributes` need a backend that knows the ' +
-        '`testIdAttributes` field; retry once it is deployed, or drop the flag.',
-      requestId: err.requestId,
-      details: { reason: 'test_id_attributes_unsupported_backend', accepted },
-    },
-  });
-}
-
-function localValidationError(message: string): ApiError {
-  return ApiError.fromEnvelope({
-    error: {
-      code: 'VALIDATION_ERROR',
-      message: 'Invalid request.',
-      nextAction: message,
-      requestId: 'local',
-      details: { reason: 'missing_required_flag' },
-    },
-  });
 }

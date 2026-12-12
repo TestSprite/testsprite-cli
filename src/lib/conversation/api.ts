@@ -3,6 +3,7 @@ import { ApiError, InterruptError, RequestTimeoutError } from '../errors.js';
 import { globalShutdown, type ShutdownHandle } from '../interrupt.js';
 import { assertSafePresignedUploadUrl } from '../presigned-url.js';
 import { environmentsWithSignIn } from '../environment-sign-in.js';
+import type { Page } from '../pagination.js';
 import type { ApplyResult, Brief, Conversation, ConversationSummary } from './types.js';
 import type { PlanEnvironment } from './environment.js';
 
@@ -20,7 +21,14 @@ export interface ConversationApi {
     projectId: string,
     options: { model?: string; title?: string },
   ): Promise<{ id: string; portalUrl: string; model: string }>;
-  list(projectId: string, limit?: number): Promise<ConversationSummary[]>;
+  /**
+   * One page of the caller's conversations on the project, most recent first.
+   * `state` keeps only those in it, picked by the server out of all of them.
+   */
+  list(
+    projectId: string,
+    page?: { limit?: number; cursor?: string; state?: 'proposed' },
+  ): Promise<Page<ConversationSummary>>;
   get(
     projectId: string,
     id: string,
@@ -100,12 +108,24 @@ export function conversationApi(
         },
       }),
 
-    list: async (projectId, limit = 20) =>
-      (
-        await client.get<{ conversations: ConversationSummary[] }>(base(projectId), {
-          query: { limit },
-        })
-      ).conversations,
+    list: async (projectId, { limit, cursor, state } = {}) => {
+      const page = await client.get<{
+        conversations: ConversationSummary[];
+        nextToken?: string | null;
+      }>(base(projectId), { query: { limit, cursor, state } });
+      // A backend from before paging answers with its newest page and no token. Asked to
+      // resume, that page is the first one again, which must not pass for the one asked for.
+      if (cursor !== undefined && page.nextToken === undefined) {
+        throw ApiError.fromEnvelope({
+          code: 'UNSUPPORTED',
+          message: 'This server cannot resume a list of conversations from a token.',
+          nextAction: 'List them from the start.',
+          requestId: 'local',
+          details: { reason: 'list_not_paged' },
+        });
+      }
+      return { items: page.conversations, nextToken: page.nextToken ?? null };
+    },
 
     get: (projectId, id, follow) =>
       client.get<Conversation>(one(projectId, id), {

@@ -25,6 +25,24 @@ const HARD_PAGE_SIZE_CAP = 100;
 const DEFAULT_PAGE_SIZE = 25;
 export const MAX_AUTO_PAGES = 1000;
 
+/** A paging flag as typed, as a number; `validatePaginationFlags` then says whether it is in range. */
+export function parsePagingNumber(raw: string | undefined, flagName: string): number | undefined {
+  if (raw === undefined) return undefined;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) {
+    throw ApiError.fromEnvelope({
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'Invalid request.',
+        nextAction: `Flag \`--${flagName}\` is invalid: must be an integer.`,
+        requestId: 'local',
+        details: { field: flagName, reason: 'must be an integer' },
+      },
+    });
+  }
+  return n;
+}
+
 /**
  * Validates and normalizes pagination flags. Per the CLI OpenAPI spec
  * §components.parameters.PageSize the hard cap is 100. Values above the

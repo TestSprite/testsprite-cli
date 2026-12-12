@@ -179,6 +179,16 @@ describe('writeEvidence', () => {
     expect(read('steps/002.html')).toBe('bytes of /steps/2.html');
   });
 
+  it("writes the run's script as script.py from the result itself, with nothing more downloaded", async () => {
+    const code = 'await page.goto(os.environ["TESTSPRITE_URL"] + "/checkout")\n';
+    const fetchImpl = storage();
+    const out = await writeEvidence({ ...RESULT, code }, { dir, fetchImpl });
+    expect(out.written.slice(-2)).toEqual(['script.py', 'result.json']);
+    expect(read('script.py')).toBe(code);
+    expect(resultJson().code).toBe(code);
+    expect(fetchImpl).toHaveBeenCalledTimes(5);
+  });
+
   it('fetches signed URLs with the bare fetch and no x-api-key header', async () => {
     const fetchImpl = storage();
     await writeEvidence(RESULT, { dir, fetchImpl });
@@ -849,6 +859,14 @@ describe('writeEvidence', () => {
       expect(read('notes.txt')).toBe('mine');
       expect(resultJson().resultId).toBe('r1');
       expect(stagingLeft()).toEqual([]);
+    });
+
+    it("removes an earlier download's script.py when this result holds no script", async () => {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'script.py'), 'an older script');
+      const out = await writeEvidence({ ...RESULT, code: null }, { dir, fetchImpl: storage() });
+      expect(out.written).not.toContain('script.py');
+      expect(existsSync(join(dir, 'script.py'))).toBe(false);
     });
 
     it("never claims a user's Steps/ where case matters, whatever the download then does", async () => {

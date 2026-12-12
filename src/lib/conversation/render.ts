@@ -315,14 +315,29 @@ export function waitingNotes(conversations: ConversationSummary[]): string[] {
   ];
 }
 
-export function renderConversationList(conversations: ConversationSummary[]): string {
-  if (!conversations.length) return 'No conversations with the agent on this project yet.';
-  return conversations
-    .map(
-      c =>
-        `${terminalSafeLine(c.id)}  ${terminalSafeLine(c.state).padEnd(8)}  ${terminalSafeLine(c.lastMessageAt.slice(0, 16).replace('T', ' '))}  ${terminalSafeLine(c.title ?? '(untitled)')}`,
-    )
-    .join('\n');
+/**
+ * `nextToken` names the page after these: more conversations exist than are
+ * shown. `resumed` is a list that started from a token, where nothing left to
+ * show does not mean the project has no conversations.
+ */
+export function renderConversationList(
+  conversations: ConversationSummary[],
+  nextToken: string | null = null,
+  resumed = false,
+): string {
+  const more = nextToken ? `nextToken: ${terminalSafeLine(nextToken)}` : null;
+  if (!conversations.length) {
+    if (more) return `No conversations on this page.\n${more}`;
+    return resumed
+      ? 'No more conversations.'
+      : 'No conversations with the agent on this project yet.';
+  }
+  const lines = conversations.map(
+    c =>
+      `${terminalSafeLine(c.id)}  ${terminalSafeLine(c.state).padEnd(8)}  ${terminalSafeLine(c.lastMessageAt.slice(0, 16).replace('T', ' '))}  ${terminalSafeLine(c.title ?? '(untitled)')}`,
+  );
+  if (more) lines.push('', more);
+  return lines.join('\n');
 }
 
 /**

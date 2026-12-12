@@ -18,6 +18,7 @@ interface Call {
   path: string;
   body: unknown;
   headers: Record<string, string>;
+  query: Record<string, string>;
 }
 
 const PLAN: Conversation['proposal'] = {
@@ -57,14 +58,23 @@ function conversation(over: Partial<Conversation> = {}): Conversation {
 }
 
 /** A backend that answers each route with what the test hands it. */
-function backend(routes: Record<string, (body: unknown) => unknown>) {
+function backend(
+  routes: Record<string, (body: unknown, query: Record<string, string>) => unknown>,
+) {
   const calls: Call[] = [];
   const fetchImpl: FetchImpl = async (url, init = {}) => {
-    const { pathname } = new URL(url instanceof Request ? url.url : String(url));
+    const { pathname, searchParams } = new URL(url instanceof Request ? url.url : String(url));
+    const query = Object.fromEntries(searchParams);
     const path = pathname.replace(/^\/api\/cli\/v1/, '');
     const method = init.method ?? 'GET';
     const body = typeof init.body === 'string' ? (JSON.parse(init.body) as unknown) : init.body;
-    calls.push({ method, path, body, headers: (init.headers ?? {}) as Record<string, string> });
+    calls.push({
+      method,
+      path,
+      body,
+      headers: (init.headers ?? {}) as Record<string, string>,
+      query,
+    });
     const handler = routes[`${method} ${path}`];
     if (!handler) {
       return Response.json(
@@ -72,7 +82,7 @@ function backend(routes: Record<string, (body: unknown) => unknown>) {
         { status: 404 },
       );
     }
-    return new Response(JSON.stringify(handler(body) ?? {}), {
+    return new Response(JSON.stringify(handler(body, query) ?? {}), {
       status: 200,
       headers: { 'content-type': 'application/json' },
     });
@@ -232,12 +242,46 @@ describe('testsprite plan', () => {
       '/projects/p1/conversations',
       '/projects/p1/conversations/c1',
     ]);
+    // The server picks the waiting ones out of every conversation, however old.
+    expect(
+      calls.find(c => c.path === '/projects/p1/conversations' && c.method === 'GET')!.query,
+    ).toMatchObject({ state: 'proposed' });
     expect(stderr).toContain('  · Opening a browser');
     expect(stderr.join('\n')).toContain('signs in by hand (single sign-on)');
     expect(stderr).toContain('  testsprite status --conversation c0');
     const out = stdout.join('\n');
     expect(out).toContain('Proposed: 1 new test');
     expect(out).toContain('testsprite apply');
+  });
+
+  it('counts the conversations that wait on every page the server has', async () => {
+    const waiting = (id: string) => ({
+      id,
+      title: `talk ${id}`,
+      state: 'proposed',
+      lastMessageAt: '2026-01-01T00:00:00.000Z',
+      portalUrl: `https://portal/${id}`,
+    });
+    const { calls, fetchImpl } = backend({
+      'GET /projects/p1/conversations': (_body, query) =>
+        query.cursor === 'after-c9'
+          ? { conversations: [waiting('c8')], nextToken: null }
+          : { conversations: [waiting('c9')], nextToken: 'after-c9' },
+      'POST /projects/p1/conversations': () => ({ id: 'c1', portalUrl: 'u', model: 'm' }),
+      'POST /projects/p1/conversations/c1/messages': () => ({ seq: 1 }),
+      'GET /projects/p1/conversations/c1': () => conversation(),
+    });
+    await run(['plan', 'x', '--project', 'p1'], fetchImpl);
+    expect(
+      calls
+        .filter(c => c.path === '/projects/p1/conversations' && c.method === 'GET')
+        .map(c => c.query),
+    ).toEqual([
+      { limit: '100', state: 'proposed' },
+      { limit: '100', state: 'proposed', cursor: 'after-c9' },
+    ]);
+    expect(stderr).toContain('  testsprite status --conversation c9');
+    expect(stderr).toContain('  testsprite status --conversation c8');
   });
 
   it('refuses a bad --timeout before starting anything', async () => {
@@ -1087,5 +1131,154 @@ describe('testsprite discard', () => {
       'POST /projects/p1/conversations/c1/discard',
     ]);
     expect(stdout.join('\n')).toContain('Put back 1 unsaved file: /test-cases/CHK-002.md');
+  });
+});
+
+describe('testsprite status --list', () => {
+  const summary = (id: string) => ({
+    id,
+    title: `talk ${id}`,
+    state: 'replied',
+    lastMessageAt: '2026-01-01T00:00:00.000Z',
+    portalUrl: `https://portal/${id}`,
+  });
+  /** Three conversations, served `limit` at a time; the token is the next index. */
+  const paged = () =>
+    backend({
+      'GET /projects/p1/conversations': (_body, query) => {
+        const all = ['c3', 'c2', 'c1'];
+        const from = Number(query.cursor ?? 0);
+        const to = from + Number(query.limit);
+        return {
+          conversations: all.slice(from, to).map(summary),
+          nextToken: to < all.length ? String(to) : null,
+        };
+      },
+    });
+  const listCalls = (calls: Call[]) => calls.map(c => c.query);
+
+  it('lists every conversation, reading on until the server has no more', async () => {
+    const pages = [
+      { conversations: [summary('c3')], nextToken: 'after-c3' },
+      { conversations: [summary('c2')], nextToken: 'after-c2' },
+      { conversations: [summary('c1')], nextToken: null },
+    ];
+    const { calls, fetchImpl } = backend({
+      'GET /projects/p1/conversations': () => pages[calls.length - 1],
+    });
+    await run(['status', '--list', '--project', 'p1'], fetchImpl);
+    expect(listCalls(calls).map(q => q.cursor)).toEqual([undefined, 'after-c3', 'after-c2']);
+    expect(
+      stdout
+        .join('\n')
+        .split('\n')
+        .map(line => line.slice(0, 2)),
+    ).toEqual(['c3', 'c2', 'c1']);
+    expect(stdout.join('\n')).not.toContain('nextToken');
+  });
+
+  it('with --page-size alone, prints one page and the token of the next', async () => {
+    const { calls, fetchImpl } = paged();
+    await run(['status', '--list', '--project', 'p1', '--page-size', '2'], fetchImpl);
+    expect(listCalls(calls)).toEqual([{ limit: '2' }]);
+    expect(stdout.join('\n')).toMatch(/^c3 .*\nc2 .*\n\nnextToken: 2$/);
+  });
+
+  it('resumes from --starting-token and stops at --max-items', async () => {
+    const { calls, fetchImpl } = paged();
+    await run(
+      ['--output', 'json', 'status', '--list', '--project', 'p1', '--starting-token', '1'],
+      fetchImpl,
+    );
+    expect(JSON.parse(stdout.join('\n'))).toMatchObject({
+      conversations: [{ id: 'c2' }, { id: 'c1' }],
+      nextToken: null,
+    });
+    stdout.length = 0;
+    await run(
+      ['--output', 'json', 'status', '--list', '--project', 'p1', '--max-items', '1'],
+      fetchImpl,
+    );
+    expect(calls.at(-1)!.query).toEqual({ limit: '1' });
+    expect(JSON.parse(stdout.join('\n'))).toMatchObject({
+      conversations: [{ id: 'c3' }],
+      nextToken: '1',
+    });
+  });
+
+  it('prints the one page a backend from before paging answers with', async () => {
+    const { calls, fetchImpl } = backend({
+      'GET /projects/p1/conversations': () => ({ conversations: [summary('c1')] }),
+    });
+    await run(['--output', 'json', 'status', '--list', '--project', 'p1'], fetchImpl);
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(stdout.join('\n'))).toEqual({
+      conversations: [summary('c1')],
+      nextToken: null,
+    });
+  });
+
+  it('refuses to resume on a backend from before paging, which would answer with page one', async () => {
+    const { fetchImpl } = backend({
+      'GET /projects/p1/conversations': () => ({ conversations: [summary('c3')] }),
+    });
+    await expect(
+      run(['status', '--list', '--project', 'p1', '--starting-token', '1'], fetchImpl),
+    ).rejects.toMatchObject({ exitCode: 7, code: 'UNSUPPORTED' });
+    expect(stdout).toEqual([]);
+  });
+
+  it('says a resumed list has run out, not that the project has no conversations', async () => {
+    const { fetchImpl } = paged();
+    await run(['status', '--list', '--project', 'p1', '--starting-token', '3'], fetchImpl);
+    expect(stdout.join('\n')).toBe('No more conversations.');
+  });
+
+  it('refuses a paging flag without --list before it looks for a key', async () => {
+    const { fetchImpl } = paged();
+    deps = { ...deps, credentialsPath: join(tmpdir(), 'no-such-credentials') };
+    await expect(run(['status', '--max-items', '2'], fetchImpl)).rejects.toMatchObject({
+      exitCode: 5,
+    });
+  });
+
+  it.each([
+    [['--page-size', '2'], 'page-size'],
+    [['--starting-token', 't'], 'starting-token'],
+    [['--max-items', '2'], 'max-items'],
+  ])('refuses %j on a status that lists nothing', async (flags, flag) => {
+    const { calls, fetchImpl } = paged();
+    await expect(
+      run(['status', '--project', 'p1', '--conversation', 'c1', ...flags], fetchImpl),
+    ).rejects.toMatchObject({ exitCode: 5, nextAction: expect.stringContaining(`--${flag}`) });
+    expect(calls).toHaveLength(0);
+  });
+
+  it.each(['', '  '])(
+    'refuses an empty --starting-token %j, which would list page one',
+    async t => {
+      const { calls, fetchImpl } = paged();
+      await expect(
+        run(['status', '--list', '--project', 'p1', '--starting-token', t], fetchImpl),
+      ).rejects.toMatchObject({
+        exitCode: 5,
+        nextAction: expect.stringContaining('--starting-token'),
+      });
+      expect(calls).toHaveLength(0);
+    },
+  );
+
+  it('reads a number as `project list` does', async () => {
+    const { calls, fetchImpl } = paged();
+    await run(['status', '--list', '--project', 'p1', '--page-size', '2.0'], fetchImpl);
+    expect(listCalls(calls)).toEqual([{ limit: '2' }]);
+  });
+
+  it.each(['0', '101', '2.5', 'many'])('refuses --page-size %s', async size => {
+    const { calls, fetchImpl } = paged();
+    await expect(
+      run(['status', '--list', '--project', 'p1', '--page-size', size], fetchImpl),
+    ).rejects.toMatchObject({ exitCode: 5 });
+    expect(calls).toHaveLength(0);
   });
 });

@@ -3,6 +3,7 @@
  *
  *   result.json                  the result read, each signed link replaced by
  *                                the file it was written to, or null
+ *   script.py                    the run's script, when the result holds one
  *   video.<ext>                  the run's recording
  *   steps/<NNN>.png              each step's screenshot; NNN is its position in steps[], from 001
  *   steps/<NNN>.html             each step's page
@@ -12,7 +13,8 @@
  *
  * File names come from positions and the known video containers, never from a
  * server value. The links are signed and expire (the video's after 15
- * minutes), so the download runs right after the read, the videos first.
+ * minutes), so the download runs right after the read, the videos first. The
+ * script is written from the result itself: nothing is downloaded for it.
  */
 
 import {
@@ -40,13 +42,16 @@ import { ApiError, CLIError, InterruptError } from '../errors.js';
 import { ensureStateGitignore, findGitRoot } from '../git-utils.js';
 import type { FetchImpl } from '../http.js';
 import { globalShutdown } from '../interrupt.js';
-import type { ResultDetail, ResultStep } from './types.js';
+import { scriptOf, type ResultDetail, type ResultStep } from './types.js';
 
 /** How many steps on each side of a failed one `--failed-only` keeps. */
 const FAILED_ONLY_RADIUS = 1;
 
 /** Written last: a directory without it holds a download that did not finish. */
 export const RESULT_FILE = 'result.json';
+
+/** Not `code.py`: Python run in that directory would import it as its `code` module. */
+export const SCRIPT_FILE = 'script.py';
 
 /** How many files download at once. */
 const PARALLEL_DOWNLOADS = 4;
@@ -67,7 +72,7 @@ export interface EvidenceFile {
 
 export interface WrittenEvidence {
   dir: string;
-  /** Relative to `dir`, in the order planned; `result.json` last. */
+  /** Relative to `dir`: the downloads in the order planned, then the script, `result.json` last. */
   written: string[];
   /**
    * The files that could not be downloaded, and why. `kept` when `dir` held
@@ -123,6 +128,12 @@ export function planEvidence(result: ResultDetail, failedOnly = false): Evidence
   ];
 }
 
+/** The files written from the result itself, with nothing to download: the run's script. */
+function heldFiles(result: ResultDetail): Array<{ file: string; text: string }> {
+  const script = scriptOf(result);
+  return script === null ? [] : [{ file: SCRIPT_FILE, text: script }];
+}
+
 interface DownloadDeps {
   fetchImpl: FetchImpl;
   signal: AbortSignal;
@@ -136,7 +147,7 @@ interface DownloadDeps {
  * `dir` is created with its parents. The files download, at most four at a
  * time, into a staging directory inside `dir`; only once every download has
  * ended does the new set replace what an earlier download wrote (`result.json`,
- * `video.<mp4|webm|mov|mkv|avi>`, `steps/`, `sign-in/`), and every other file
+ * `script.py`, `video.<mp4|webm|mov|mkv|avi>`, `steps/`, `sign-in/`), and every other file
  * in `dir` is left alone. A file that cannot be downloaded is listed in
  * `failed` and the rest are still written.
  *
@@ -160,6 +171,7 @@ export async function writeEvidence(
 ): Promise<WrittenEvidence> {
   const { dir } = opts;
   const plan = planEvidence(result, opts.failedOnly);
+  const held = heldFiles(result);
   const deps: DownloadDeps = {
     fetchImpl: opts.fetchImpl ?? globalThis.fetch.bind(globalThis),
     signal: opts.signal ?? globalShutdown.signal,
@@ -191,7 +203,9 @@ export async function writeEvidence(
     // The top-level names this download installs are known from the plan, so
     // a name the filesystem takes for one of them is refused before anything
     // is downloaded; the swap checks again at the end.
-    const installs = [...new Set([...plan.map(({ file }) => file.split('/')[0]!), RESULT_FILE])];
+    const installs = [
+      ...new Set([...[...plan, ...held].map(({ file }) => file.split('/')[0]!), RESULT_FILE]),
+    ];
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- the --out directory the user chose.
     await refuseNamesTheUserHolds(dir, await readdir(dir), installs);
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- a staging directory under --out, its name checked by assertNoEscape.
@@ -210,6 +224,10 @@ export async function writeEvidence(
         result.resultId,
         failed.map(({ file }) => file),
       );
+      for (const { file, text } of held) {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- a fixed name in the staging directory, checked by assertNoEscape.
+        await writeFile(assertNoEscape(staging, file), text);
+      }
       const local = localCopy(result, new Set([...written, ...kept]));
       // eslint-disable-next-line security/detect-non-literal-fs-filename -- result.json in the staging directory, its name checked by assertNoEscape.
       await writeFile(assertNoEscape(staging, RESULT_FILE), `${JSON.stringify(local, null, 2)}\n`);
@@ -219,7 +237,7 @@ export async function writeEvidence(
       await swapIn(staging, dir);
       return {
         dir,
-        written: [...written, RESULT_FILE],
+        written: [...written, ...held.map(({ file }) => file), RESULT_FILE],
         failed: failed.map(entry => (kept.has(entry.file) ? { ...entry, kept: true } : entry)),
       };
     } catch (err) {
@@ -361,7 +379,7 @@ const messageOf = (err: unknown): string => (err instanceof Error ? err.message 
 
 /** What an earlier download wrote in `dir`; every other entry is the user's. */
 function isEvidenceEntry(entry: string): boolean {
-  if (entry === RESULT_FILE || entry === 'steps' || entry === 'sign-in') return true;
+  if ([RESULT_FILE, SCRIPT_FILE, 'steps', 'sign-in'].includes(entry)) return true;
   return entry.startsWith('video.') && KNOWN_VIDEO_EXTENSIONS.has(entry.slice('video.'.length));
 }
 

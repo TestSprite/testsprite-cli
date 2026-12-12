@@ -4,6 +4,32 @@ All notable changes to `@testsprite/testsprite-cli` are documented here. The for
 
 ## [Unreleased]
 
+## [0.20.0]
+
+### Deprecated
+
+- **CLI versions below 0.17.0 stop working on January 15, 2027.** The service names 0.17.0 as its minimum version, and a CLI below it prints an upgrade notice in an interactive terminal. From that date, every command exits 14 (`CLIENT_TOO_OLD`) with the upgrade command. Upgrade with `npm install -g @testsprite/testsprite-cli@latest`; the commands changed in 0.17.0, so see [Upgrading from 0.16](./DOCUMENTATION.md#upgrading-from-016).
+
+### Breaking changes
+
+- **`project create --test-id-attributes`, `project update --test-id-attributes` and `project update --clear-test-id-attributes` are removed.** Each is an unknown option (exit 5) with a line that says to drop it. `project get` no longer prints a `testIdAttrs:` line; its JSON loses `testIdAttributes` with the backend release that ships with this version. A list already saved on a project is kept and still used.
+- **A `project list` token saved before the backend release is refused.** A `--starting-token` from an earlier `nextToken` exits 5 once that backend is live; start the list again without it.
+- **Project JSON has no `v2ProjectId`, and a pre-V3 project id is not found.** `project list` and `project get` no longer return `v2ProjectId`. A command given the id a pre-V3 `project create` returned exits 4; use the id `project list` prints. Needs the backend release that ships with this version.
+
+### Added
+
+- **`result get` reads a run's script.** `--output json` carries it whole as `code`; text prints one line, `script: <N> lines`, that says where to read it; `--out <dir>` writes it as `script.py`. For a frontend test it is the run written out as a Playwright script in Python: a record of that one run, for reading and for reproducing it by hand, not a maintained test. `code` is `null` when the run stored none. Needs the backend release that ships with this version; against an older one there is no `code` and no `script.py`.
+- **`project list --sort <created|name>` and `--order <asc|desc>`.** The default is unchanged: newest first. `--sort name` lists A to Z unless `--order desc`. A `--starting-token` continues the ordering it was issued for, and one from another ordering is refused (exit 5). The token marks a position in the list, so a project created or deleted between two pages can repeat or skip a row on the next one. Needs the backend release that ships with this version; an older server ignores both options.
+- **`status --list` pages.** It takes `--page-size`, `--starting-token` and `--max-items`, same shape as `project list`. `--page-size` alone prints one page and a `nextToken` line when more conversations exist; `--output json` carries `nextToken` next to `conversations`. The three options exit 5 on a `status` without `--list`, and so does an empty `--starting-token`.
+
+### Changed
+
+- **`result get --out <dir>` owns `script.py` in `<dir>`.** Like `result.json`, the video, `steps/` and `sign-in/`, a `script.py` already there is replaced, or removed when the result has no script; keep one directory per result.
+- **The line for the removed `test code` points at `result get`.** It said to view the code in the Portal.
+- **`project create` and `project update` name the flag in a local refusal.** A missing or too-long `--name`, a missing or unknown `--type`, and an `update` with nothing to change still exit 5; the JSON error now carries `details.field` and a `details.reason` that says what is wrong, where it carried `reason: "missing_required_flag"` for all of them.
+- **`status --list` lists every conversation.** It printed the 20 most recent and did not say that older ones existed. Needs a backend that pages the list; against an older one it prints that backend's most recent page, and `--starting-token` exits 7. With no paging option it reads every page before printing; `--max-items` bounds that.
+- **`plan` counts a waiting conversation of any age.** The note about earlier conversations that still wait for an `apply` or `reject` came from the 20 most recent conversations, so an older one was not reported. The server now picks them out of all of them.
+
 ## [0.19.0]
 
 ### Breaking changes
@@ -784,7 +810,8 @@ Writing tests now goes through the project's agent: `plan` asks it for tests and
 
 - Commander `help [command]` exits 0 (previously exited 5 on `test help` / `project help`).
 
-[Unreleased]: https://github.com/TestSprite/testsprite-cli/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/TestSprite/testsprite-cli/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/TestSprite/testsprite-cli/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/TestSprite/testsprite-cli/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/TestSprite/testsprite-cli/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/TestSprite/testsprite-cli/compare/v0.16.0...v0.17.0

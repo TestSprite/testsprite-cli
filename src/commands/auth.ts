@@ -44,15 +44,6 @@ export interface MeResponse {
   /** Human-readable display name for the bound account. Absent-safe (dogfood L1866). */
   displayName?: string;
   /**
-   * The org wallet flattened (`credits` = `activeOrg.remaining`, `subPlan` =
-   * `activeOrg.plan`); present iff `activeOrg` is. Declared so shared fixtures
-   * typed as `MeResponse` can carry them (the `usage` command renders the
-   * wallet from `activeOrg`).
-   */
-  credits?: number;
-  subPlan?: string;
-  creditsPerRun?: number;
-  /**
    * The caller's organization (org-based billing subject). Absent-safe:
    * rendered as a single `org:` line when present.
    */

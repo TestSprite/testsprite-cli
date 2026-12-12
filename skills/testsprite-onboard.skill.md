@@ -82,12 +82,6 @@ injected `__AUTH_HEADERS__`; they never hardcode it. A static credential:
 (extra headers: `--header "Name: value"`, secret ones in `--header-file <f>`); a sign-in that
 refreshes the credential: `--auto-auth-file <f>`.
 
-#### 2b. FE: register the app's test-hook attribute
-
-If the source tags elements with something other than `data-testid` (e.g. `data-element`),
-run `testsprite project update <projectId> --test-id-attributes data-element,data-testid`
-once; exported locators then use the tag (check: `project get` → `testIdAttrs:`).
-
 ### 3. Ask the project's agent for the tests
 
 Name the flows from step 1 in the request, so the suite covers them rather than one page.

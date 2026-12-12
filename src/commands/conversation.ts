@@ -9,7 +9,12 @@ import {
   type CommonOptions,
 } from '../lib/client-factory.js';
 import { resolveProfileName } from '../lib/config.js';
-import { CLIError, InterruptError, writeOutcomeUnknown } from '../lib/errors.js';
+import {
+  CLIError,
+  InterruptError,
+  localValidationError,
+  writeOutcomeUnknown,
+} from '../lib/errors.js';
 import { answersFor } from '../lib/conversation/answers.js';
 import type { FetchImpl, HttpClient } from '../lib/http.js';
 import { globalShutdown } from '../lib/interrupt.js';
@@ -20,6 +25,12 @@ import {
   type RunWaitOutcome,
 } from '../lib/run-wait.js';
 import { GLOBAL_OPTS_HINT, Output, resolveOutputMode } from '../lib/output.js';
+import {
+  paginate,
+  parsePagingNumber,
+  validatePaginationFlags,
+  type PaginationFlags,
+} from '../lib/pagination.js';
 import { promptSecret } from '../lib/prompt.js';
 import { conversationApi, type ConversationApi } from '../lib/conversation/api.js';
 import { readChange, readRepository, runGit, type Git } from '../lib/conversation/change.js';
@@ -51,6 +62,7 @@ import type {
   Brief,
   Conversation,
   ConversationEvent,
+  ConversationSummary,
   ApplyResult,
 } from '../lib/conversation/types.js';
 
@@ -508,12 +520,19 @@ async function planNotes(ctx: Context, projectId: string): Promise<string[]> {
   };
   const [environments, conversations] = await Promise.all([
     quietly(() => ctx.api.environments(projectId)),
-    quietly(() => ctx.api.list(projectId)),
+    // Every one that waits, however many pages that is.
+    quietly(() =>
+      paginate<ConversationSummary>(
+        ({ pageSize, cursor }) =>
+          ctx.api.list(projectId, { limit: pageSize, cursor, state: 'proposed' }),
+        { pageSize: 100 },
+      ),
+    ),
   ]);
   const environment = environments?.find(e => e.isDefault);
   return [
     ...(environment ? environmentNotes(environment) : []),
-    ...waitingNotes(conversations ?? []),
+    ...waitingNotes(conversations?.items ?? []),
   ];
 }
 
@@ -668,6 +687,29 @@ export function createReplyCommand(deps: ConversationDeps = {}): Command {
     });
 }
 
+const LIST_PAGING_FLAGS = ['pageSize', 'startingToken', 'maxItems'] as const;
+
+/** The paging flags of `status --list`, refused on a status that lists nothing. */
+function listPaging(flags: Record<string, unknown>): PaginationFlags {
+  if (!flags.list) {
+    const stray = LIST_PAGING_FLAGS.find(name => flags[name] !== undefined);
+    if (stray) throw localValidationError(stray, 'pages `status --list`; add --list');
+  }
+  const startingToken = flags.startingToken as string | undefined;
+  // An empty token would be sent as no token, and page one would pass for a resumed list.
+  if (startingToken !== undefined && !startingToken.trim()) {
+    throw localValidationError(
+      'startingToken',
+      'must be the `nextToken` from a previous list; leave it out to start from the top',
+    );
+  }
+  return validatePaginationFlags({
+    pageSize: parsePagingNumber(flags.pageSize as string | undefined, 'page-size'),
+    startingToken,
+    maxItems: parsePagingNumber(flags.maxItems as string | undefined, 'max-items'),
+  });
+}
+
 export function createStatusCommand(deps: ConversationDeps = {}): Command {
   const cmd = new Command('status')
     .summary('Where the agent is: working, waiting for you, or done')
@@ -677,11 +719,19 @@ export function createStatusCommand(deps: ConversationDeps = {}): Command {
       `with --wait, stop following after this long (default: no limit in a terminal, ${AGENT_WAIT_SECONDS}s otherwise)`,
     )
     .option('--steps', 'show each proposed test step by step')
-    .option('--list', 'list your conversations with the agent on the project');
+    .option('--list', 'list your conversations with the agent on the project')
+    .option(
+      '--page-size <n>',
+      'with --list, page size (1-100, default 25); alone it returns one page plus a next --starting-token (add --max-items to auto-page)',
+    )
+    .option('--starting-token <token>', 'with --list, opaque cursor from a previous list response')
+    .option('--max-items <n>', 'with --list, stop after this many items across auto-paged pages');
   addTarget(cmd);
   return cmd
     .addHelpText('after', EXIT_CODES + GLOBAL_OPTS_HINT)
     .action(async (flags, command: Command) => {
+      // Before anything that needs a key: a flag used wrongly is refused as that.
+      const paging = listPaging(flags);
       const ctx = context(command, deps);
       const deadlineMs = timeoutMs(ctx, flags);
       if (flags.list) {
@@ -689,8 +739,20 @@ export function createStatusCommand(deps: ConversationDeps = {}): Command {
           env: ctx.deps.env,
           root: ctx.root,
         });
-        const conversations = await ctx.api.list(projectId);
-        ctx.out.print({ conversations }, () => renderConversationList(conversations));
+        // As the other lists page: --page-size alone is one page and its token.
+        const page =
+          paging.pageSize !== undefined && paging.maxItems === undefined
+            ? await ctx.api.list(projectId, {
+                limit: paging.pageSize,
+                cursor: paging.startingToken,
+              })
+            : await paginate<ConversationSummary>(
+                ({ pageSize, cursor }) => ctx.api.list(projectId, { limit: pageSize, cursor }),
+                paging,
+              );
+        ctx.out.print({ conversations: page.items, nextToken: page.nextToken }, () =>
+          renderConversationList(page.items, page.nextToken, paging.startingToken !== undefined),
+        );
         return;
       }
       const { projectId, id } = await current(ctx, flags);

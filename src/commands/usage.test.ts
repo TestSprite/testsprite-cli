@@ -51,15 +51,11 @@ const meWithOrg: UsageResponse = {
 };
 
 /**
- * What the backend actually sends: the wallet plus its flattened copy
- * (`credits`/`subPlan`/`creditsPerRun`) and `v3Enabled: true`, both kept on the
- * wire for older CLIs. This CLI renders the wallet from `activeOrg` only.
+ * What the backend actually sends: the wallet, plus `v3Enabled: true`, which
+ * stays on the wire for older CLIs. This CLI renders the wallet from `activeOrg`.
  */
 const meWire = {
   ...meWithOrg,
-  credits: 1650,
-  subPlan: 'Standard',
-  creditsPerRun: 2,
   v3Enabled: true,
 };
 
@@ -172,7 +168,7 @@ describe('runUsage — real path without a wallet', () => {
 });
 
 describe('runUsage — org wallet (activeOrg)', () => {
-  it('renders the org block from activeOrg and ignores the flattened wire copy', async () => {
+  it('renders the org block from activeOrg', async () => {
     writeProfile('default', { apiKey: 'sk-user-abc' }, { path: credentialsPath });
     const { capture, deps } = makeCapture();
     await runUsage(
@@ -285,12 +281,11 @@ describe('runUsage — org wallet (activeOrg)', () => {
     expect(out.toLowerCase()).toContain('org admin');
   });
 
-  it('Free org plan triggers the upgrade hint even when the flattened subPlan says otherwise', async () => {
+  it('Free org plan triggers the upgrade hint', async () => {
     writeProfile('default', { apiKey: 'sk-user-abc' }, { path: credentialsPath });
     const { capture, deps } = makeCapture();
     const freeOrg = {
       ...meWire,
-      subPlan: 'Standard',
       activeOrg: { ...meWithOrg.activeOrg!, plan: 'Free', remaining: 150 },
     };
     await runUsage(
@@ -311,7 +306,7 @@ describe('runUsage — org wallet (activeOrg)', () => {
     );
     const parsed = JSON.parse(capture.stdout.join('')) as Record<string, unknown>;
     expect(parsed.activeOrg).toEqual(meWithOrg.activeOrg);
-    expect(parsed.credits).toBe(1650);
+    expect(parsed.v3Enabled).toBe(true);
   });
 });
 
@@ -323,10 +318,9 @@ describe('runUsage — org-bound key with degraded /me enrichment', () => {
   const MEMBERSHIP_KEY = `tsp_u_${'A'.repeat(43)}`;
 
   // `me.controller.ts` keeps `org` (no I/O — the key's own binding) even when
-  // the best-effort `activeOrg` Postgres enrichment throws and is swallowed,
-  // and it then omits the flattened billing fields too. Org-boundedness must
-  // be read from `org`, never from `activeOrg`, or this state falls through
-  // to the generic billing note.
+  // the best-effort `activeOrg` Postgres enrichment throws and is swallowed.
+  // Org-boundedness must be read from `org`, never from `activeOrg`, or this
+  // state falls through to the generic billing note.
   const degradedOrgBound: UsageResponse = {
     ...meWithoutCredits,
     org: { id: 'org-1', name: 'Acme QA', role: 'admin' },
@@ -358,31 +352,6 @@ describe('runUsage — org-bound key with degraded /me enrichment', () => {
     expect(combined.toLowerCase()).toContain('could not be loaded');
     expect(combined.toLowerCase()).toContain('org admin');
     expect(combined).not.toMatch(/https?:\/\/\S+\/dashboard/);
-  });
-
-  // Flattened billing fields without `activeOrg` are never rendered: the
-  // low-balance and Free-plan hints read the wallet only.
-  it('stray flattened credits/subPlan without activeOrg render no low-balance or Free-plan hints', async () => {
-    writeProfile('default', { apiKey: MEMBERSHIP_KEY }, { path: credentialsPath });
-    const { capture, deps } = makeCapture();
-    await runUsage(
-      { profile: 'default', output: 'text', debug: false },
-      {
-        ...deps,
-        credentialsPath,
-        fetchImpl: makeFetch({
-          ...degradedOrgBound,
-          credits: 0,
-          subPlan: 'Free',
-          creditsPerRun: 2,
-        }),
-      },
-    );
-    const out = capture.stdout.join('\n');
-    expect(out).not.toContain('--- credits & plan ---');
-    expect(out).not.toContain('warning:');
-    expect(out).not.toContain('Free plan');
-    expect(out.toLowerCase()).toContain('could not be loaded');
   });
 });
 

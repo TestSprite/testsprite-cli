@@ -396,9 +396,6 @@ describe('USAGE_RESPONSE_SCHEMA', () => {
   it('accepts the identity core and preserves wire extras for --output json', () => {
     const wire = {
       ...VALID_ME,
-      credits: 100,
-      subPlan: 'Standard',
-      creditsPerRun: 2,
       v3Enabled: true,
     };
     const parsed = v.safeParse(USAGE_RESPONSE_SCHEMA, wire);

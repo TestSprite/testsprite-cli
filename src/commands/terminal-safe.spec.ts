@@ -109,7 +109,6 @@ const ONE_LINE = new Set([
   'keyId',
   'lastRunId',
   'scopes',
-  'testIdAttributes',
   'released',
   'updatedFields',
 ]);
@@ -400,7 +399,6 @@ async function backend(input: unknown, init: RequestInit = {}): Promise<Response
       orgName: `Shop Inc${ESCAPES}\n${FORGED}`,
       defaultEnvironment: `staging${ESCAPES}\n${FORGED}`,
       environmentCount: 2,
-      testIdAttributes: null,
     });
   }
   if (route === 'GET /tunnel') {

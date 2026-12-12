@@ -1,8 +1,9 @@
 import { terminalSafe, terminalSafeLine } from '../terminal-text.js';
 import { renderTextTable, type TextTableColumn } from '../text-table.js';
-import { RESULT_FILE, type WrittenEvidence } from './evidence.js';
+import { RESULT_FILE, SCRIPT_FILE, type WrittenEvidence } from './evidence.js';
 import {
   isResultRunning,
+  scriptOf,
   type ResultDetail,
   type ResultLine,
   type ResultList,
@@ -154,11 +155,19 @@ function signInLines(signIn: ResultSignIn): string[] {
   ];
 }
 
+/** Where the run's script is: one screen does not hold it. */
+function scriptLines(detail: ResultDetail): string[] {
+  const script = scriptOf(detail);
+  if (script === null) return [];
+  const lines = plural(script.trimEnd().split('\n').length, 'line');
+  return [lineField('script', `${lines} (--output json, or --out <dir> for ${SCRIPT_FILE})`)];
+}
+
 /**
  * One screen about one result: what happened, why, and the failed step; for a
  * backend test, the end of its traceback and the start of its output. Each
- * step, and both of those in full, are in the JSON (and the evidence
- * download), not here.
+ * step, the script, and both of those in full, are in the JSON (and the
+ * evidence download), not here.
  */
 export function renderResultDetail(detail: ResultDetail): string {
   const failedSteps = detail.steps.filter(step => step.status === 'failed').length;
@@ -196,6 +205,7 @@ export function renderResultDetail(detail: ResultDetail): string {
       : []),
     field('steps', `${detail.steps.length} (${failedSteps} failed)`),
     ...optionalLine('videoUrl', detail.videoUrl),
+    ...scriptLines(detail),
     ...(detail.signIn !== null ? signInLines(detail.signIn) : []),
     ...logBlock('trace', detail.trace, 'last'),
     ...logBlock('apiOutput', detail.apiOutput, 'first'),

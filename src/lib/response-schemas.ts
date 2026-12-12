@@ -101,7 +101,6 @@ export const CLI_PROJECT_SCHEMA: v.GenericSchema<unknown, CliProject> = v.looseO
   defaultEnvironment: v.optional(v.nullable(v.string())),
   environmentCount: v.optional(v.number()),
   instruction: v.optional(v.nullable(v.string())),
-  testIdAttributes: v.optional(v.nullable(v.array(v.string()))),
 });
 
 /** GET /projects page; an omitted `nextToken` normalizes to the terminal `null` cursor. */
@@ -636,9 +635,10 @@ export const RESULT_DETAIL_SCHEMA: v.GenericSchema<unknown, ResultDetail> = v.lo
   cause: v.nullish(v.string(), null),
   fix: v.nullish(v.string(), null),
   blockedReason: v.nullish(v.string(), null),
-  // No default: an older backend sends neither, and JSON prints what was sent.
+  // No default: an older backend sends none of the three, and JSON prints what was sent.
   trace: v.optional(v.nullable(v.string())),
   apiOutput: v.optional(v.nullable(v.string())),
+  code: v.optional(v.nullable(v.string())),
   videoUrl: v.nullish(v.string(), null),
   envId: v.nullish(v.string(), null),
   created: v.string(),

@@ -368,9 +368,10 @@ testsprite result get <result-id> --out .testsprite/results/<result-id>
 testsprite result get <result-id> --out .testsprite/results/<result-id> --failed-only  # failed step ±1
 ```
 
-It writes `result.json` (the result, each link replaced by its file), the video and
-each step's `steps/001.png` / `steps/001.html`. Give each result its own directory:
-in an existing one, `result.json`, `video.*`, `steps/` and `sign-in/` are replaced.
+It writes `result.json` (the result, each link replaced by its file), the run's
+script (`script.py`), the video and each step's `steps/001.png` / `steps/001.html`.
+Give each result its own directory: in an existing one, `result.json`, `script.py`,
+`video.*`, `steps/` and `sign-in/` are replaced.
 Inspect the failed step and its neighbors, the video, `cause` and `fix` before
 deciding whether your change caused it.
 

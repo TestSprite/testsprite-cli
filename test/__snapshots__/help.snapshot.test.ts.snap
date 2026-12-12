@@ -288,8 +288,7 @@ Commands:
   get <project-id>               Get a project by id
   create [options]               Create a project; add where it runs with
                                  \`project env create\`
-  update [options] <project-id>  Update a project's name, extra instructions or
-                                 test-id attributes
+  update [options] <project-id>  Update a project's name or extra instructions
   delete [options] <project-id>  Permanently delete a project (requires
                                  --confirm)
   env                            Manage a project's environments
@@ -303,16 +302,12 @@ exports[`--help snapshots > project create 1`] = `
 Create a project; add where it runs with \`project env create\`
 
 Options:
-  --type <frontend|backend>    project type (required)
-  --name <name>                project name (required)
-  --instruction <text>         extra instructions: facts and rules the agent
-                               keeps in mind when it explores the app, writes
-                               tests or runs them
-  --test-id-attributes <list>  comma-separated DOM attributes the engine should
-                               prefer as locators, highest priority first (e.g.
-                               data-element,data-testid). Unique values are
-                               exported as page.locator('[attr="…"]').
-  -h, --help                   display help for command
+  --type <frontend|backend>  project type (required)
+  --name <name>              project name (required)
+  --instruction <text>       extra instructions: facts and rules the agent
+                             keeps in mind when it explores the app, writes
+                             tests or runs them
+  -h, --help                 display help for command
 
 Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
@@ -485,7 +480,7 @@ List projects visible to the API key
 Exit codes:
   0  success
   3  auth error
-  5  validation error (e.g., bad --page-size)
+  5  validation error (e.g., bad --page-size or --sort)
  10  transport/network failure (UNAVAILABLE) — retry the command
 
 Options:
@@ -494,6 +489,9 @@ Options:
                             to auto-page)
   --starting-token <token>  opaque cursor from a previous list response
   --max-items <n>           stop after this many items across auto-paged pages
+  --sort <created|name>     sort by creation time (default) or by name
+  --order <asc|desc>        sort direction (default: desc for created, newest
+                            first; asc for name)
   --columns <list>          select/reorder text table columns (comma-separated
                             keys: id, name, type, from, org, url, created,
                             defaultenv, envs)
@@ -508,19 +506,13 @@ Global options (--output, --profile, --request-timeout, --verbose, --debug):
 exports[`--help snapshots > project update 1`] = `
 "Usage: testsprite project update [options] <project-id>
 
-Update a project's name, extra instructions or test-id attributes
+Update a project's name or extra instructions
 
 Options:
-  --name <name>                new project name
-  --instruction <text>         replace the current instructions (read them with
-                               project get)
-  --test-id-attributes <list>  comma-separated DOM attributes the engine should
-                               prefer as locators, highest priority first (e.g.
-                               data-element,data-testid); replaces the current
-                               list
-  --clear-test-id-attributes   remove the test-id attribute list (engine falls
-                               back to data-testid) (default: false)
-  -h, --help                   display help for command
+  --name <name>         new project name
+  --instruction <text>  replace the current instructions (read them with
+                        project get)
+  -h, --help            display help for command
 
 Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
@@ -618,16 +610,16 @@ exports[`--help snapshots > result get 1`] = `
 "Usage: testsprite result get [options] <result-id>
 
 Read one result: its verdict, error, cause and fix, the failed step's screenshot and
-the video. A result is one test's part of a run, printed as resultId. Every step is
-in --output json.
+the video. A result is one test's part of a run, printed as resultId. Every step,
+and the run's script (code), are in --output json.
 
 With --out <dir>, download it instead: result.json (the result, each link replaced
-by the file it was written to), the video, and each step's screenshot and page as
-steps/001.png, steps/001.html, ...; a result blocked at sign-in adds the sign-in
-run's video and steps under sign-in/. <dir> is created if missing. In an existing
-<dir>, result.json, video.<mp4|webm|mov|mkv|avi>, steps/ and sign-in/ are replaced
-once the download ends, and every other file is left alone; a file that fails keeps
-the copy an earlier download of the same result left.
+by the file it was written to), the run's script as script.py, the video, and each
+step's screenshot and page as steps/001.png, steps/001.html, ...; a result blocked at
+sign-in adds the sign-in run's video and steps under sign-in/. <dir> is created if
+missing. In an existing <dir>, result.json, script.py, video.<mp4|webm|mov|mkv|avi>,
+steps/ and sign-in/ are replaced once the download ends, and every other file is left
+alone; a file that fails keeps the copy an earlier download of the same result left.
 
 Exit codes:
    0  read, whatever the verdict (with --out: every file written)
@@ -637,8 +629,8 @@ Exit codes:
   10  with --out: a file could not be downloaded; the others and result.json are written
 
 Options:
-  --out <dir>    write the result and its evidence (video, each step's files)
-                 into <dir>
+  --out <dir>    write the result and its evidence (script, video, each step's
+                 files) into <dir>
   --failed-only  with --out: only the failed steps and one step on each side
                  (every step when none failed)
   -h, --help     display help for command
@@ -945,16 +937,24 @@ exports[`--help snapshots > status 1`] = `
 "Usage: testsprite status [options]
 
 Options:
-  --wait               follow it until it needs you
-  --timeout <seconds>  with --wait, stop following after this long (default: no
-                       limit in a terminal, 540s otherwise)
-  --steps              show each proposed test step by step
-  --list               list your conversations with the agent on the project
-  --project <id>       project id (default: TESTSPRITE_PROJECT_ID, else the one
-                       last used in this folder)
-  --conversation <id>  conversation id (default: the one last started from this
-                       folder)
-  -h, --help           display help for command
+  --wait                    follow it until it needs you
+  --timeout <seconds>       with --wait, stop following after this long
+                            (default: no limit in a terminal, 540s otherwise)
+  --steps                   show each proposed test step by step
+  --list                    list your conversations with the agent on the
+                            project
+  --page-size <n>           with --list, page size (1-100, default 25); alone
+                            it returns one page plus a next --starting-token
+                            (add --max-items to auto-page)
+  --starting-token <token>  with --list, opaque cursor from a previous list
+                            response
+  --max-items <n>           with --list, stop after this many items across
+                            auto-paged pages
+  --project <id>            project id (default: TESTSPRITE_PROJECT_ID, else
+                            the one last used in this folder)
+  --conversation <id>       conversation id (default: the one last started from
+                            this folder)
+  -h, --help                display help for command
 
 Exit codes:
   0   the agent proposed something or replied

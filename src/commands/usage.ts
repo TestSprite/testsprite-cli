@@ -33,8 +33,8 @@ export interface UsageResponse {
   env: 'development' | 'staging' | 'production';
   /**
    * The caller's organization wallet — the billing subject. The backend
-   * resolves it from the key's org binding, else the personal org, and omits
-   * it when that lookup fails.
+   * resolves it from the key's org binding and omits it when that lookup
+   * fails.
    */
   activeOrg?: ActiveOrg;
   /**

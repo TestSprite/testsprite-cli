@@ -1831,11 +1831,11 @@ describe('the other removed commands and options say where they went', () => {
  */
 describe('removed code and schedule read commands', () => {
   it.each([
-    ['test', ['code', 'get', 'test_subproc']],
-    ['schedule', ['run', 'list', 'schedule_subproc']],
+    ['test', ['code', 'get', 'test_subproc'], /result get/],
+    ['schedule', ['run', 'list', 'schedule_subproc'], /portal/i],
   ] as const)(
-    '%s %j is refused before any request or file write',
-    async (group, tail) => {
+    '%s %j is refused before any request or file write, and says where to read it',
+    async (group, tail, pointer) => {
       const destination = join(tmpHome, 'removed-code-output.ts');
       const calls = [
         [group, ...tail, ...(group === 'test' ? ['--out', destination] : [])],
@@ -1857,10 +1857,10 @@ describe('removed code and schedule read commands', () => {
             const envelope = JSON.parse(result.stderr);
             expect(envelope.error.code).toBe('VALIDATION_ERROR');
             expect(envelope.error.message).toContain('unknown command');
-            expect(envelope.error.nextAction).toMatch(/portal/i);
+            expect(envelope.error.nextAction).toMatch(pointer);
           } else {
             expect(result.stderr).toContain('unknown command');
-            expect(result.stderr).toMatch(/portal/i);
+            expect(result.stderr).toMatch(pointer);
           }
         }
       }

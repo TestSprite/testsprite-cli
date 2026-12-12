@@ -5,6 +5,7 @@ import {
   prSummary,
   renderApplied,
   renderConversation,
+  renderConversationList,
   renderEvent,
   renderProposal,
   waitingNotes,
@@ -402,5 +403,30 @@ describe('renderApplied', () => {
     expect(
       renderApplied({ applied: 'Run 1 test', ok: true, run: { ...run, environment: 'staging' } }),
     ).toBe('Applied: Run 1 test\n  Run started: 1 test on staging (run e1).');
+  });
+});
+
+describe('renderConversationList', () => {
+  const row = {
+    id: 'c1',
+    title: 'Cover coupons',
+    state: 'replied' as const,
+    lastMessageAt: '2026-01-01T09:30:00.000Z',
+    portalUrl: 'https://portal/c1',
+  };
+
+  it('ends a page that has another with the token of the next', () => {
+    expect(renderConversationList([row], 'tok')).toBe(
+      'c1  replied   2026-01-01 09:30  Cover coupons\n\nnextToken: tok',
+    );
+    expect(renderConversationList([row])).not.toContain('nextToken');
+  });
+
+  it('tells an empty project from a page with nothing on it and from a list that ran out', () => {
+    expect(renderConversationList([])).toBe('No conversations with the agent on this project yet.');
+    expect(renderConversationList([], 'tok')).toBe(
+      'No conversations on this page.\nnextToken: tok',
+    );
+    expect(renderConversationList([], null, true)).toBe('No more conversations.');
   });
 });

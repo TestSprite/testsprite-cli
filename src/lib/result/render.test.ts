@@ -351,6 +351,24 @@ describe('renderResultDetail', () => {
   });
 });
 
+describe("a run's script", () => {
+  it('says how long it is and where to read it, and prints none of it', () => {
+    const text = renderResultDetail({
+      ...DETAIL,
+      code: 'import asyncio\nawait page.goto("/checkout")\n',
+    });
+    expect(text.split('\n')).toContain(
+      'script:         2 lines (--output json, or --out <dir> for script.py)',
+    );
+    expect(text).not.toContain('asyncio');
+  });
+
+  it.each([[null], [''], [' \n']])('a result whose script is %j has no script line', code => {
+    expect(renderResultDetail({ ...DETAIL, code })).not.toMatch(/^script:/m);
+    expect(renderResultDetail(DETAIL)).not.toMatch(/^script:/m);
+  });
+});
+
 describe("a backend test's traceback and output", () => {
   /** A failed backend test: no steps, no video. */
   const BACKEND: ResultDetail = {
