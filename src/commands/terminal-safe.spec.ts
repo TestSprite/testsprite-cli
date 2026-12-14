@@ -141,7 +141,7 @@ const RESULT_ID = `res_T${ESCAPES}\n${FORGED}`;
 /** The launch the result is in, which hints name in a command (`run wait <run-id>`). */
 const LAUNCH_ID = `run_T${ESCAPES}\n${FORGED}`;
 /** A tunnel client: the command takes a UUID, the server's answer names it with the payload. */
-const TUNNEL_UUID = '11111111-2222-3333-4444-555555555555';
+const TUNNEL_UUID = '11111111-2222-4333-8444-555555555555';
 const TUNNEL_ID = `${TUNNEL_UUID}${ESCAPES}\n${FORGED}`;
 
 const FAILED_RUN = {
