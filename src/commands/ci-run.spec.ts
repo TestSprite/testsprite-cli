@@ -237,7 +237,7 @@ function nativeHarness(
           name,
           url: 'https://app.example.com',
           isDefault: i === 0,
-          signIn: { mode: 'account', username: 'qa@example.com' },
+          accounts: [{ name: 'main', signIn: 'account', username: 'qa@example.com' }],
         })),
       };
     } else throw new Error(`Unexpected request: ${method} ${path}`);
@@ -261,7 +261,6 @@ function nativeHarness(
     debug: false,
     projectId: 'project-1',
     timeoutSeconds: 180,
-    maxConcurrency: 50,
     summaryFile: join(dir, 'summary.json'),
   };
   const deps = {
@@ -399,14 +398,11 @@ globalThis.fetch = async (input, init = {}) => {
     ['default environment', []],
     ['explicit dry run', ['--target-url', 'http://localhost:3000', '--dry-run']],
     ['environment dry run', ['--env', 'staging', '--dry-run']],
-    ['explicit concurrency', ['--target-url', 'http://localhost:3000', '--max-concurrency', '5']],
   ])('refuses %s before opening a tunnel or dispatching', (_label, args) => {
     const result = run(args);
     expect(result.status, result.stderr).toBe(5);
     expect(result.stderr).toContain('run --project <id> --env <name> --wait');
-    expect(result.stderr).not.toMatch(
-      /--max-concurrency|--local|opening a tunnel|Would open a tunnel/,
-    );
+    expect(result.stderr).not.toMatch(/--local|opening a tunnel|Would open a tunnel/);
     // A refused gate still writes its step outputs, as zeros; a preview writes nothing.
     expect(result.outputs).toBe(
       args.includes('--dry-run')
@@ -544,7 +540,7 @@ describe('ci run', () => {
     expect(h.dispatches()[0]).toEqual({
       path: '/projects/project-1/runs',
       method: 'POST',
-      body: { maxConcurrency: 50, admission: 'all' },
+      body: { admission: 'all' },
     });
     expect(h.calls.some(c => c.path === '/results')).toBe(true);
     expect(h.summary()).toMatchObject({ total: 1, passed: 1, failed: 0, skipped: 0, timedOut: 0 });
@@ -992,13 +988,16 @@ describe('ci run', () => {
     expect(h.dispatches()[0]!.path).toBe('/projects/project-1/runs');
   });
 
+  it("sends no concurrency limit: the project's setting applies", async () => {
+    const h = nativeHarness();
+    await runCiRun(h.opts, h.deps);
+    expect(h.dispatches()[0]!.body).not.toHaveProperty('maxConcurrency');
+  });
+
   it.each([
     { timeoutSeconds: 0 },
     { timeoutSeconds: 3601 },
     { timeoutSeconds: Number.NaN },
-    { maxConcurrency: 0 },
-    { maxConcurrency: 101 },
-    { maxConcurrency: 1.5 },
     { environment: '   ' },
     { reportFile: 'results.xml' },
   ])('rejects invalid options before dispatch: %j', async invalid => {
@@ -1048,7 +1047,6 @@ describe('ci run', () => {
       h.opts.summaryFile!,
     ]);
     expect(h.dispatches()[0]!.body).toEqual({
-      maxConcurrency: 50,
       environment: 'pr-42',
       admission: 'all',
     });
@@ -1065,7 +1063,6 @@ describe('ci run — pull request context and single-run admission', () => {
     });
     await runCiRun({ ...h.opts, environment: 'staging', targetUrl: PREVIEW }, deps);
     expect(h.dispatches()[0]!.body).toEqual({
-      maxConcurrency: 50,
       environment: 'staging',
       targetUrl: PREVIEW,
       admission: 'all',

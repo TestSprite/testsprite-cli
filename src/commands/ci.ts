@@ -41,8 +41,7 @@ import {
 import { globalShutdown } from '../lib/interrupt.js';
 import type { CiGithubTrigger } from '../lib/runs.types.js';
 import { parseJUnitReportFormat } from '../lib/junit-report.js';
-import type { CliProjectEnvListResponse } from './project-env.js';
-import { environmentsWithSignIn } from '../lib/environment-sign-in.js';
+import type { CliProjectEnvironment, CliProjectEnvListResponse } from './project-env.js';
 import { terminalSafeWriter } from '../lib/terminal-text.js';
 
 // ── constants ────────────────────────────────────────────────────────────────
@@ -468,16 +467,17 @@ async function resolveProjectId(opts: CiInitOptions, deps: CiDeps): Promise<stri
 }
 
 /**
- * The environment written into `ci run --env`: its sign-in is what every PR run
- * is cloned from. An explicit `--env` must exist (a typo would otherwise fail
- * on every PR); without one the project's default is named explicitly, so a
- * later change of the default never silently changes what this workflow runs.
+ * The environment written into `ci run --env`: its accounts are what every PR
+ * run is cloned from. An explicit `--env` must exist (a typo would otherwise
+ * fail on every PR); without one the project's default is named explicitly, so
+ * a later change of the default never silently changes what this workflow
+ * runs. `savedLogins` names its accounts that sign in with a saved login.
  */
 async function resolveEnvironment(
   opts: CiInitOptions,
   deps: CiDeps,
   projectId: string,
-): Promise<{ name: string; signInMode?: string }> {
+): Promise<{ name: string; savedLogins: string[] }> {
   const requested = opts.env?.trim();
   if (opts.env !== undefined && !requested) {
     throw localValidationError(
@@ -487,10 +487,16 @@ async function resolveEnvironment(
   }
 
   const client = makeClient(opts, deps);
-  const listed = environmentsWithSignIn(
-    await client.get<CliProjectEnvListResponse>(`/projects/${encodeURIComponent(projectId)}/env`),
+  const listed = await client.get<CliProjectEnvListResponse>(
+    `/projects/${encodeURIComponent(projectId)}/env`,
   );
   const environments = listed.environments ?? [];
+  const resolved = (environment: CliProjectEnvironment) => ({
+    name: environment.name,
+    savedLogins: (environment.accounts ?? [])
+      .filter(account => account.signIn === 'manual')
+      .map(account => account.name),
+  });
   const names = environments.map(e => e.name).join(', ') || '(none)';
   if (requested !== undefined) {
     const match = environments.find(e => e.name === requested);
@@ -500,7 +506,7 @@ async function resolveEnvironment(
         `no environment named "${requested}" in project ${projectId} — available: ${names}`,
       );
     }
-    return { name: match.name, signInMode: match.signIn?.mode };
+    return resolved(match);
   }
   const fallback = environments.find(e => e.isDefault);
   if (!fallback) {
@@ -509,7 +515,7 @@ async function resolveEnvironment(
       `project ${projectId} has no default environment — pass --env <name> (available: ${names})`,
     );
   }
-  return { name: fallback.name, signInMode: fallback.signIn?.mode };
+  return resolved(fallback);
 }
 
 /**
@@ -695,13 +701,13 @@ async function runCiInitScaffold(
   const projectId = await resolveProjectId(opts, deps);
   const resolvedEnv = await resolveEnvironment(opts, deps, projectId);
   const environment = resolvedEnv.name;
-  // A recorded (SSO/manual) session is bound to the environment's own address,
-  // so it cannot sign in on a preview; the backend refuses those PR runs before
-  // charging. Writing the workflow is still allowed — the user may change the
-  // environment's sign-in later — but say so now rather than on the first PR.
-  if (resolvedEnv.signInMode === 'manual') {
+  // A saved login is bound to the address it was made on, so it cannot sign in
+  // on a preview: the backend refuses or blocks those PR runs before charging.
+  // Writing the workflow is still allowed — the accounts may change later — but
+  // say so now rather than on the first PR.
+  if (resolvedEnv.savedLogins.length > 0) {
     stderr(
-      `[warn] environment "${environment}" signs in with a recorded SSO session, which cannot follow a preview's address — PR runs against it will be refused. Prefer an environment with a test account or no sign-in (testsprite project env list --project ${projectId}).`,
+      `[warn] environment "${environment}" has a saved login (${resolvedEnv.savedLogins.join(', ')}), which cannot follow a preview's address — PR runs that sign in with it will be refused or blocked. Prefer an environment whose accounts sign in with a username and password (testsprite project account list --project ${projectId}).`,
     );
   }
   const endpointUrl = resolveEndpointUrl(opts, deps);
@@ -1276,7 +1282,6 @@ export function createCiCommand(deps: CiDeps = {}): Command {
       '--no-execution-report',
       'keep the job summary to the local results table; read and write no execution report',
     )
-    .option('--max-concurrency <n>', 'maximum concurrent polls (1-100)', '50')
     .option('--fail-on-skipped', 'fail if any requested test was not run (default: warn)')
     .option('--allow-empty', 'allow zero dispatched tests (default: exit 5)')
     .option('--gh-output', 'force GitHub annotations and job summary outside Actions')
@@ -1334,7 +1339,6 @@ export function createCiCommand(deps: CiDeps = {}): Command {
           // Commander's `--no-execution-report` sets `executionReport: false`
           // (true when absent).
           executionReport: cmdOpts.executionReport !== false,
-          maxConcurrency: Number(cmdOpts.maxConcurrency),
           failOnSkipped: cmdOpts.failOnSkipped === true,
           allowEmpty: cmdOpts.allowEmpty === true,
           ghOutput: cmdOpts.ghOutput === true,

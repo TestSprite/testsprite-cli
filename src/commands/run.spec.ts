@@ -31,7 +31,7 @@ describe('single root run selection', () => {
       const posts = h.calls.filter(call => call.method === 'POST');
       expect(posts).toHaveLength(1);
       expect(posts[0]!.url.pathname).toBe('/api/cli/v1/projects/project_1/runs');
-      expect(posts[0]!.body).toEqual({ maxConcurrency: 50 });
+      expect(posts[0]!.body).toEqual({});
       expect(h.calls.some(call => call.url.pathname === '/api/cli/v1/tests')).toBe(false);
     },
   );
@@ -63,18 +63,40 @@ describe('single root run selection', () => {
     expect(
       h.calls.filter(call => call.method === 'POST').map(call => [call.url.pathname, call.body]),
     ).toEqual([
-      ['/api/cli/v1/projects/p1/runs', { testIds: ['a', 'c'], maxConcurrency: 50 }],
-      ['/api/cli/v1/projects/p2/runs', { testIds: ['b'], maxConcurrency: 50 }],
+      ['/api/cli/v1/projects/p1/runs', { testIds: ['a', 'c'] }],
+      ['/api/cli/v1/projects/p2/runs', { testIds: ['b'] }],
     ]);
     expect(h.calls.some(call => call.url.pathname.includes('ignored'))).toBe(false);
   });
+
+  it.each([
+    [['--project', 'project_1'], {}],
+    [['test_xyz'], { testIds: ['test_xyz'] }],
+  ])(
+    "sends no concurrency limit, so the project's setting applies: %j",
+    async (selection, body) => {
+      const h = projectHarness();
+      await root(h.deps).run(['run', ...selection, '--no-wait']);
+      expect(h.calls.find(call => call.method === 'POST')!.body).toEqual(body);
+    },
+  );
+
+  it.each([['--project', 'project_1'], ['test_xyz'], ['--testlist', 'list-1']])(
+    '--max-concurrency is an unknown option: %j',
+    async (...selection) => {
+      const h = projectHarness();
+      await expect(
+        root(h.deps).run(['run', ...selection, '--max-concurrency', '7']),
+      ).rejects.toMatchObject({ code: 'commander.unknownOption' });
+      expect(h.calls).toEqual([]);
+    },
+  );
 
   it('sends nothing about healing: the server decides per run', async () => {
     const h = projectHarness();
     await root(h.deps).run(['run', 'test_xyz', '--no-wait']);
     expect(h.calls.find(call => call.method === 'POST')!.body).toEqual({
       testIds: ['test_xyz'],
-      maxConcurrency: 5,
     });
     await expect(
       root(h.deps).run(['run', 'test_xyz', '--no-wait', '--no-auto-heal']),
@@ -426,7 +448,7 @@ describe('run --dry-run', () => {
     const h = previewHarness();
     const ids = Array.from({ length: 5001 }, (_, i) => `t${i}`);
     await expect(
-      root(h.deps).run(['run', '--dry-run', '--max-concurrency', '0', ...ids.slice(0, 2)]),
+      root(h.deps).run(['run', '--dry-run', '--timeout', '0', ...ids.slice(0, 2)]),
     ).rejects.toMatchObject({ code: 'VALIDATION_ERROR', exitCode: 5 });
     expect(h.calls).toEqual([]);
   });
@@ -530,10 +552,8 @@ describe('run --dry-run', () => {
           return json({ listId: 'list-1', projects: [projectPreview()], credits: 1 });
       },
     });
-    await expect(
-      root(h.deps).run(['run', '--testlist', 'list-1', '--dry-run', '--max-concurrency', '11']),
-    ).rejects.toMatchObject({ exitCode: 5 });
-    expect(writes(h)).toEqual([]);
+    await root(h.deps).run(['run', '--testlist', 'list-1', '--dry-run']);
+    h.calls.length = 0;
 
     await root(h.deps).run(['run', '--testlist', 'list-1', '--dry-run', '--no-wait']);
     expect(h.calls.find(call => call.method === 'POST')!.body).toEqual({});
@@ -600,7 +620,6 @@ describe('root list and lifecycle adapters', () => {
       expect(posts[0]!.url.pathname).toBe('/api/cli/v1/testlist/list-1/run');
       expect(posts[0]!.body).toEqual({
         ...(ids.length ? { testIds: ['a', 'b'] } : {}),
-        maxConcurrency: 10,
       });
       expect(JSON.parse(h.stdout.join(''))).toMatchObject({
         runs: [],
@@ -611,12 +630,10 @@ describe('root list and lifecycle adapters', () => {
     },
   );
 
-  it('retains list concurrency range instead of the project range', async () => {
+  it('a list run sends no concurrency limit', async () => {
     const h = listHarness();
-    await expect(
-      root(h.deps).run(['run', '--testlist', 'list-1', '--max-concurrency', '51']),
-    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
-    expect(h.calls).toEqual([]);
+    await root(h.deps).run(['run', '--testlist', 'list-1', '--no-wait', '--allow-empty']);
+    expect(h.calls.find(call => call.method === 'POST')!.body).toEqual({});
   });
 
   it('waits independently for deduplicated run IDs without dispatching', async () => {

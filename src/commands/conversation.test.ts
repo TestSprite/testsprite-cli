@@ -201,7 +201,7 @@ describe('testsprite plan', () => {
             name: 'default',
             url: 'https://shop.example.com',
             isDefault: true,
-            signIn: { mode: 'manual', username: null },
+            accounts: [{ name: 'main', signIn: 'manual' }],
           },
         ],
       }),
@@ -247,7 +247,7 @@ describe('testsprite plan', () => {
       calls.find(c => c.path === '/projects/p1/conversations' && c.method === 'GET')!.query,
     ).toMatchObject({ state: 'proposed' });
     expect(stderr).toContain('  · Opening a browser');
-    expect(stderr.join('\n')).toContain('signs in by hand (single sign-on)');
+    expect(stderr.join('\n')).toContain('The "default" environment has a saved login (main)');
     expect(stderr).toContain('  testsprite status --conversation c0');
     const out = stdout.join('\n');
     expect(out).toContain('Proposed: 1 new test');

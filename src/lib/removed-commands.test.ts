@@ -85,7 +85,7 @@ describe('removedCommandPointer', () => {
     [
       'project',
       'sign-in',
-      "`project sign-in` was removed in 0.17.0; an existing environment's sign-in is set in the Portal; testsprite project env create still takes the sign-in flags",
+      '`project sign-in` was removed in 0.17.0; who a test signs in as is an account: testsprite project account create <account> --env <name>, with --username and --password-file, or --sign-in manual|otp',
     ],
     [
       'project',
@@ -125,7 +125,13 @@ describe('removedCommandPointer', () => {
 
 describe('removedOptionPointer', () => {
   const ENV_CREATE =
-    'set it on an environment once the project exists: testsprite project env create --name default --url <url> (the folder remembers the project `project create` made), which takes the sign-in flags';
+    'set it on an environment once the project exists: testsprite project env create --name default --url <url> (the folder remembers the project `project create` made)';
+  const ACCOUNT_CREATE =
+    'a test account is an account on an environment: testsprite project account create <account> --env <name> --username <user> --password-file <path>';
+  const ACCOUNT_UPDATE =
+    "change an account's username or password on an environment: testsprite project account update <account> --env <name> --username <user> --password-file <path>";
+  const ACCOUNT_SIGN_IN =
+    'the way of signing in belongs to an account: testsprite project account create <account> --env <name> --sign-in manual|otp (--session-ttl with manual, --otp-channel with otp)';
   const ENV_UPDATE =
     'set it on an environment: testsprite project env update <name> --project <project-id> with the same flag';
   const NO_RESULT =
@@ -157,16 +163,48 @@ describe('removedOptionPointer', () => {
       '--description',
       '`project create --description` was removed in 0.17.0; there is no replacement: a project has no description, so omit it',
     ],
-    ...['--url', '--local', '--username', '--password', '--password-file'].map(option => [
+    ...['--url', '--local'].map(option => [
       'project create',
       option,
       `\`project create ${option}\` was removed in 0.17.0; ${ENV_CREATE}`,
     ]),
-    ...['--url', '--local', '--username', '--password', '--password-file'].map(option => [
+    ...['--url', '--local'].map(option => [
       'project update',
       option,
       `\`project update ${option}\` was removed in 0.17.0; ${ENV_UPDATE}`,
     ]),
+    ...['--username', '--password', '--password-file'].flatMap(option => [
+      [
+        'project create',
+        option,
+        `\`project create ${option}\` was removed in 0.17.0; ${ACCOUNT_CREATE}, once the project has an environment`,
+      ],
+      [
+        'project update',
+        option,
+        `\`project update ${option}\` was removed in 0.17.0; ${ACCOUNT_UPDATE}`,
+      ],
+      [
+        'project env create',
+        option,
+        `\`project env create ${option}\` was removed in 1.0.0; ${ACCOUNT_CREATE}, once the environment exists`,
+      ],
+      [
+        'project env update',
+        option,
+        `\`project env update ${option}\` was removed in 1.0.0; ${ACCOUNT_UPDATE}`,
+      ],
+    ]),
+    ...['--sign-in', '--otp-channel', '--session-ttl'].map(option => [
+      'project env create',
+      option,
+      `\`project env create ${option}\` was removed in 1.0.0; ${ACCOUNT_SIGN_IN}, once the environment exists`,
+    ]),
+    [
+      'project env update',
+      '--clear-credentials',
+      '`project env update --clear-credentials` was removed in 1.0.0; remove the account from the environment: testsprite project account delete <account> --env <name> --confirm',
+    ],
     ...['project create', 'project update'].map(command => [
       command,
       '--skip-preflight',
@@ -181,6 +219,21 @@ describe('removedOptionPointer', () => {
       option,
       `\`${command} ${option}\` was removed in 0.20.0; there is no replacement: the CLI no longer sets a project's test-id attributes, so drop the option`,
     ]),
+    ...['run', 'ci run'].map(command => [
+      command,
+      '--max-concurrency',
+      `\`${command} --max-concurrency\` was removed in 1.0.0; the limit of tests in flight at once belongs to the environment: testsprite project env update <name> --max-concurrency <n> (a tunnel runs at most 5)`,
+    ]),
+    [
+      'project create',
+      '--instruction',
+      '`project create --instruction` was removed in 1.0.0; instructions are a project setting: testsprite project settings set --project <project-id> --instruction <text> (or --instruction-file <path>), once the project exists',
+    ],
+    [
+      'project update',
+      '--instruction',
+      '`project update --instruction` was removed in 1.0.0; instructions are a project setting: testsprite project settings set --project <project-id> --instruction <text> (or --instruction-file <path>)',
+    ],
     ...['--status', '--env', '--created-from'].map(option => [
       'test list',
       option,
@@ -251,10 +304,17 @@ describe('removedOptionPointer', () => {
       'project create',
       "error: unknown option '--password=hunter2'\n",
     );
-    expect(pointer).toBe(`\`project create --password\` was removed in 0.17.0; ${ENV_CREATE}`);
+    expect(pointer).toBe(
+      `\`project create --password\` was removed in 0.17.0; ${ACCOUNT_CREATE}, once the project has an environment`,
+    );
     expect(
       removedOptionPointer('project update', "error: unknown option '--password=[REDACTED]'\n"),
-    ).toBe(`\`project update --password\` was removed in 0.17.0; ${ENV_UPDATE}`);
+    ).toBe(`\`project update --password\` was removed in 0.17.0; ${ACCOUNT_UPDATE}`);
+    expect(
+      removedOptionPointer('project env create', "error: unknown option '--password=hunter2'\n"),
+    ).toBe(
+      `\`project env create --password\` was removed in 1.0.0; ${ACCOUNT_CREATE}, once the environment exists`,
+    );
   });
 
   it.each([

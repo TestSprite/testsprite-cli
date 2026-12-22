@@ -67,6 +67,7 @@ import type {
 } from './tunnel.types.js';
 import type { ConflictReason } from './conflict-reason.js';
 import type { CliProject } from '../commands/project.js';
+import type { CliProjectSettings } from '../commands/project-settings.js';
 import type { Page } from './pagination.js';
 
 /** Deployment environment the bound key belongs to; open on the wire (rule 2). */
@@ -102,6 +103,26 @@ export const CLI_PROJECT_SCHEMA: v.GenericSchema<unknown, CliProject> = v.looseO
   environmentCount: v.optional(v.number()),
   instruction: v.optional(v.nullable(v.string())),
 });
+
+const DEVICE_SIZE_SCHEMA = v.looseObject({ width: v.number(), height: v.number() });
+
+/** GET and PATCH /projects/{id}/settings. The nested values are typed because the text renderer reads into them. */
+export const CLI_PROJECT_SETTINGS_SCHEMA: v.GenericSchema<unknown, CliProjectSettings> =
+  v.looseObject({
+    projectId: v.string(),
+    type: openWireLiteral<CliProjectSettings['type']>(),
+    instruction: v.nullish(v.string(), null),
+    loginOnce: v.nullish(v.looseObject({ enabled: v.boolean(), locked: v.boolean() }), null),
+    device: v.nullish(
+      v.looseObject({
+        platform: v.string(),
+        viewport: DEVICE_SIZE_SCHEMA,
+        screen: DEVICE_SIZE_SCHEMA,
+        deviceScaleFactor: v.number(),
+      }),
+      null,
+    ),
+  });
 
 /** GET /projects page; an omitted `nextToken` normalizes to the terminal `null` cursor. */
 export const CLI_PROJECT_LIST_SCHEMA: v.GenericSchema<unknown, Page<CliProject>> = v.looseObject({
@@ -641,6 +662,7 @@ export const RESULT_DETAIL_SCHEMA: v.GenericSchema<unknown, ResultDetail> = v.lo
   code: v.optional(v.nullable(v.string())),
   videoUrl: v.nullish(v.string(), null),
   envId: v.nullish(v.string(), null),
+  account: v.optional(v.nullable(v.string())),
   created: v.string(),
   modified: v.string(),
   failedStep: v.nullish(RESULT_STEP_SCHEMA, null),

@@ -2,7 +2,6 @@ import type { FetchImpl, HttpClient } from '../http.js';
 import { ApiError, InterruptError, RequestTimeoutError } from '../errors.js';
 import { globalShutdown, type ShutdownHandle } from '../interrupt.js';
 import { assertSafePresignedUploadUrl } from '../presigned-url.js';
-import { environmentsWithSignIn } from '../environment-sign-in.js';
 import type { Page } from '../pagination.js';
 import type { ApplyResult, Brief, Conversation, ConversationSummary } from './types.js';
 import type { PlanEnvironment } from './environment.js';
@@ -94,10 +93,10 @@ export function conversationApi(
       client.get<{ name: string }>(`/projects/${encodeURIComponent(projectId)}`),
 
     environments: async projectId =>
-      environmentsWithSignIn(
+      (
         await client.get<{ environments: PlanEnvironment[] }>(
           `/projects/${encodeURIComponent(projectId)}/env`,
-        ),
+        )
       ).environments,
 
     start: (projectId, { model, title }) =>

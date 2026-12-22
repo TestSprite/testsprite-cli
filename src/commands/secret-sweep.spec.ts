@@ -6,8 +6,8 @@
  * network path.
  *
  * This is a cross-cutting proof, not a replacement for the focused specs
- * next to each command (`project.test.ts`, `project-env.spec.ts`), which
- * cover the individual behaviors (mutual exclusion) with
+ * next to each command (`project-env.spec.ts`, `project-account.spec.ts`),
+ * which cover the individual behaviors (mutual exclusion) with
  * mutation-proven red/green cycles.
  */
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -15,13 +15,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ProjectDeps } from './project.js';
+import {
+  accountCreateBodyOf,
+  accountUpdateBodyOf,
+  runAccountCreate,
+  runAccountUpdate,
+} from './project-account.js';
 import { runEnvCreate, runEnvUpdate } from './project-env.js';
 
 const FIXTURE_PASSWORD = 'hunter2-FIXTURE-SWEEP-DO-NOT-PRINT';
 
-function makeCreds(): { credentialsPath: string } {
+function makeCreds(): { credentialsPath: string; passwordFile: string } {
   const dir = mkdtempSync(join(tmpdir(), 'cli-secret-sweep-'));
   const credentialsPath = join(dir, 'credentials');
+  const passwordFile = join(dir, 'password.txt');
 
   mkdirSync(dir, { recursive: true });
 
@@ -30,7 +37,9 @@ function makeCreds(): { credentialsPath: string } {
     `[default]\napi_url = http://localhost:13599\napi_key = sk-user-test\n`,
     { mode: 0o600 },
   );
-  return { credentialsPath };
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- test fixture: `passwordFile` is inside this function's own mkdtempSync temp dir
+  writeFileSync(passwordFile, `${FIXTURE_PASSWORD}\n`, { mode: 0o600 });
+  return { credentialsPath, passwordFile };
 }
 
 function capture(): {
@@ -61,9 +70,19 @@ const ENV_RESPONSE = {
     name: 'demo',
     url: 'https://demo.example.com',
     isDefault: false,
-    signIn: { mode: 'account', username: 'qa@example.com' },
+    api: { auth: 'bearer', credentialSet: true, headers: {}, authError: '' },
     updatedAt: '2026-09-09T00:00:00.000Z',
   },
+};
+
+const ACCOUNT_RESPONSE = {
+  account: {
+    name: 'admin',
+    testCount: 0,
+    environments: [{ environment: 'demo', signIn: 'account', username: 'qa@example.com' }],
+  },
+  created: true,
+  nextAction: null,
 };
 
 describe('fixture-password sweep — never appears in stdout, stderr, or --debug output', () => {
@@ -80,8 +99,8 @@ describe('fixture-password sweep — never appears in stdout, stderr, or --debug
         projectId: 'proj_1',
         name: 'sweep',
         url: 'https://sweep.example.com',
-        username: 'qa@example.com',
-        password: FIXTURE_PASSWORD,
+        auth: 'bearer',
+        credential: FIXTURE_PASSWORD,
       },
       { credentialsPath, fetchImpl: fetchReturning(ENV_RESPONSE), ...deps },
     );
@@ -98,9 +117,37 @@ describe('fixture-password sweep — never appears in stdout, stderr, or --debug
         debug: true,
         projectId: 'proj_1',
         name: 'sweep',
-        password: FIXTURE_PASSWORD,
+        credential: FIXTURE_PASSWORD,
       },
       { credentialsPath, fetchImpl: fetchReturning(ENV_RESPONSE), ...deps },
+    );
+    expect(all()).not.toContain(FIXTURE_PASSWORD);
+  });
+
+  it.each(outputs)('project account create --output %s', async output => {
+    const { credentialsPath, passwordFile } = makeCreds();
+    const { deps, all } = capture();
+    const body = accountCreateBodyOf('admin', {
+      env: 'demo',
+      username: 'qa@example.com',
+      passwordFile,
+    });
+    expect(body.password).toBe(FIXTURE_PASSWORD);
+    await runAccountCreate(
+      { profile: 'default', output, debug: true, projectId: 'proj_1', body },
+      { credentialsPath, fetchImpl: fetchReturning(ACCOUNT_RESPONSE), ...deps },
+    );
+    expect(all()).not.toContain(FIXTURE_PASSWORD);
+  });
+
+  it.each(outputs)('project account update --output %s', async output => {
+    const { credentialsPath, passwordFile } = makeCreds();
+    const { deps, all } = capture();
+    const body = accountUpdateBodyOf({ env: 'demo', passwordFile });
+    expect(body.password).toBe(FIXTURE_PASSWORD);
+    await runAccountUpdate(
+      { profile: 'default', output, debug: true, projectId: 'proj_1', name: 'admin', body },
+      { credentialsPath, fetchImpl: fetchReturning(ACCOUNT_RESPONSE), ...deps },
     );
     expect(all()).not.toContain(FIXTURE_PASSWORD);
   });

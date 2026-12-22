@@ -4,6 +4,29 @@ All notable changes to `@testsprite/testsprite-cli` are documented here. The for
 
 ## [Unreleased]
 
+## [1.0.0]
+
+### Breaking changes
+
+- **`--max-concurrency` is removed from `run` and `ci run`.** It is an unknown option (exit 5) with a line that names its replacement. The limit of tests in flight at once belongs to the environment: set it with `testsprite project env update <name> --max-concurrency <n>`. No run request carries a limit; earlier versions sent 50 (10 for a list, 5 for one test) on every run, which the service already ignored.
+- **A tunnel always runs at most 5 tests at once.** It took `--max-concurrency` 1–15 (1–10 for a list) before.
+- **`project create --instruction` and `project update --instruction` are removed.** Each is an unknown option (exit 5) with a line that names `project settings set --instruction`. `project update` now only renames a project and exits 5 without `--name`. `project get` still shows the saved instructions.
+- **`project env` no longer sets who a test signs in as.** `project env create` loses `--username`, `--password`, `--password-file`, `--sign-in`, `--otp-channel` and `--session-ttl`; `project env update` loses `--username`, `--password`, `--password-file` and `--clear-credentials`. Each is an unknown option (exit 5) with a line that names the `project account` command to use. A frontend environment is created with no account: add one with `project account create <account> --env <name>`. A backend project's API sign-in options (`--auth`, `--credential`, `--credential-file`, `--header`, `--header-file`, `--auto-auth-file`) are unchanged.
+- **`project env get` and `list` show accounts in place of one sign-in.** `get` prints `accounts:` and one line per account where it printed `signIn:`, `session:` and `session-ttl:`. `list` has one ACCOUNTS column, with the account names, where it had AUTH and ACCOUNT; a backend project's list keeps AUTH. In JSON, an environment carries `accounts` and no longer `signIn`.
+
+### Added
+
+- **`project env create --max-concurrency <n>` and `project env update --max-concurrency <n>`.** The most frontend tests in flight at once on the environment, across every run on it: 1 to 100, checked before the request is sent. A local environment takes 1 to 5, since its tests run through a tunnel; the service refuses more (exit 5). An environment nobody set one on follows the service's default. `project env list` and `get` show the number runs are held to in text (`LIMIT`, `maxConcurrency:`; `50 (default)` when none was set) and JSON (`maxConcurrency`, `null` when none was set, and `effectiveMaxConcurrency`).
+- **`project settings get | set | unset`.** One place for what holds for every run of a project and for its agent: `instruction`, `login-once` and `device`. `set` takes `--instruction <text>` or `--instruction-file <path>`, `--login-once <on|off>` and `--device <device>` (a desktop window as `<width>x<height>`, or a phone or tablet by name, such as `iphone-16`), and changes only the settings whose option is given. `unset <key...>` puts a setting back to its default. `get <key>` prints one setting's value alone. `login-once` and `device` apply to frontend projects. Needs the backend release that ships with this version; against an older one each command exits 7 and changes nothing.
+- **`project account list | create | update | rename | delete`.** The accounts a frontend project's tests sign in as. A name is the same account on every environment and each environment stores its own sign-in for it, so `create`, `update` and a one-environment `delete` take `--env <name>`. `list` prints one row per account and environment that has it; an environment with no sign-in has no account. A password is read from `--password-file` only and never printed. `delete` needs `--confirm`.
+- **A test and a result name their account.** `test list` has an ACCOUNT column, `test get` an `account:` line, and both carry `account` in JSON: the account a frontend test signs in as, `none` when it starts signed out, `null` when it names none. `result get` shows the account the result ran as.
+
+### Changed
+
+- **The hint after `project create` names `project settings set --instruction`.** Text mode only, on stderr.
+- **A saved login is linked by its login window.** `project account create --sign-in manual` and a run refused for a missing or expired saved login print a link that opens the Portal's login window, in place of the environment's settings page.
+- **Saved-login warnings follow the accounts.** `ci init` warns when the environment it writes into the workflow has an account with a saved login, and `plan` notes one the same way; each names the accounts.
+
 ## [0.20.0]
 
 ### Deprecated
@@ -810,7 +833,8 @@ Writing tests now goes through the project's agent: `plan` asks it for tests and
 
 - Commander `help [command]` exits 0 (previously exited 5 on `test help` / `project help`).
 
-[Unreleased]: https://github.com/TestSprite/testsprite-cli/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/TestSprite/testsprite-cli/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/TestSprite/testsprite-cli/compare/v0.20.0...v1.0.0
 [0.20.0]: https://github.com/TestSprite/testsprite-cli/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/TestSprite/testsprite-cli/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/TestSprite/testsprite-cli/compare/v0.17.0...v0.18.0

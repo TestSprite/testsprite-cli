@@ -184,10 +184,13 @@ const ENVIRONMENT = {
   name: 'staging',
   url: `https://shop.example${ESCAPES}`,
   isDefault: true,
-  signIn: {
-    mode: `account${ESCAPES}\n${FORGED}`,
-    username: `qa@shop.example${ESCAPES}\n${FORGED}`,
-  },
+  accounts: [
+    {
+      name: `main${ESCAPES}\n${FORGED}`,
+      signIn: `account${ESCAPES}\n${FORGED}`,
+      username: `qa@shop.example${ESCAPES}\n${FORGED}`,
+    },
+  ],
   updatedAt: '2026-11-01T00:00:00Z',
 };
 
@@ -197,7 +200,7 @@ const LOCAL_ENVIRONMENT = {
   name: 'local',
   url: 'http://localhost:5173',
   isDefault: false,
-  signIn: { mode: 'public', username: null },
+  accounts: [],
   updatedAt: '2026-11-01T00:00:00Z',
 };
 
@@ -220,7 +223,8 @@ function apiEnvironment(name: keyof typeof API_AUTH_OF) {
   return {
     ...ENVIRONMENT,
     name: poison(`api-${name}`),
-    signIn: { mode: 'public', username: null },
+    // A backend project's environment lists no accounts.
+    accounts: undefined,
     api: {
       url: poison('https://api.shop.example'),
       auth: API_AUTH_OF[name],
@@ -245,20 +249,23 @@ function apiEnvironment(name: keyof typeof API_AUTH_OF) {
   };
 }
 
-/** A manual (SSO) environment: its login and its Portal page are server values too. */
+/** An environment with a saved login: the login and the Portal page are server values too. */
 const MANUAL_ENVIRONMENT = {
   ...ENVIRONMENT,
   name: poison('sso'),
-  signIn: {
-    mode: 'manual',
-    username: null,
-    session: {
-      state: 'valid',
-      capturedAt: '2026-11-01T00:00:00Z',
-      expiresAt: poison('2026-11-01T01:00:00Z'),
-      ttlSeconds: 3600,
+  accounts: [
+    {
+      name: poison('coach'),
+      signIn: 'manual',
+      username: null,
+      session: {
+        state: 'valid',
+        capturedAt: '2026-11-01T00:00:00Z',
+        expiresAt: poison('2026-11-01T01:00:00Z'),
+        ttlSeconds: 3600,
+      },
     },
-  },
+  ],
   portalUrl: poison('https://portal.shop.example/env'),
 };
 
@@ -426,7 +433,6 @@ async function backend(input: unknown, init: RequestInit = {}): Promise<Response
       tunnelClientId?: string;
       targetUrl?: string;
       environment?: string;
-      maxConcurrency?: number;
     };
     return json(
       projectRun({
@@ -441,7 +447,6 @@ async function backend(input: unknown, init: RequestInit = {}): Promise<Response
             ? { id: LOCAL_ENVIRONMENT.id, name: LOCAL_ENVIRONMENT.name }
             : (FAILED_RUN.environment ?? null),
         tunnelClientId: request.tunnelClientId,
-        maxConcurrency: request.maxConcurrency,
       }),
     );
   }
@@ -482,9 +487,8 @@ async function backend(input: unknown, init: RequestInit = {}): Promise<Response
   }
   if (route === 'GET /projects/P/env/staging') return json({ environment: ENVIRONMENT });
   if (route === 'GET /projects/P/env/sso') return json({ environment: MANUAL_ENVIRONMENT });
-  if (route === 'POST /projects/P/env' && (body as { signIn?: string }).signIn === 'manual') {
-    return json({ environment: MANUAL_ENVIRONMENT, created: true });
-  }
+  // An address change on an environment that has a saved login.
+  if (route === 'PATCH /projects/P/env/sso') return json({ environment: MANUAL_ENVIRONMENT });
   const apiEnv = /^GET \/projects\/P\/env\/api-(login|refresh|cognito|bearer|odd)$/.exec(route);
   if (apiEnv) {
     return json({ environment: apiEnvironment(apiEnv[1] as keyof typeof API_AUTH_OF) });
@@ -496,6 +500,13 @@ async function backend(input: unknown, init: RequestInit = {}): Promise<Response
   }
   if (route === 'PATCH /projects/P/env/staging' && savesSignIn) {
     return json({ environment: apiEnvironment('login') });
+  }
+  // A new frontend environment has no account yet.
+  if (route === 'POST /projects/P/env') {
+    return json({
+      environment: { ...ENVIRONMENT, name: poison('stg'), accounts: [] },
+      created: true,
+    });
   }
 
   const sample = findSample(method, url.toString(), body);
@@ -664,11 +675,11 @@ const FAMILIES: ReadonlyArray<{
   { family: 'project env list', args: ['project', 'env', 'list', '--project', 'P'] },
   { family: 'project env get', args: ['project', 'env', 'get', 'staging', '--project', 'P'] },
   {
-    family: "project env get: a manual environment's login",
+    family: "project env get: an account's saved login",
     args: ['project', 'env', 'get', 'sso', '--project', 'P'],
   },
   {
-    family: 'project env create --sign-in manual: where to log in',
+    family: 'project env create: where an account is added',
     args: [
       'project',
       'env',
@@ -676,12 +687,15 @@ const FAMILIES: ReadonlyArray<{
       '--project',
       'P',
       '--name',
-      'sso',
+      'stg',
       '--url',
       'https://shop.example',
-      '--sign-in',
-      'manual',
     ],
+    stderrShows: true,
+  },
+  {
+    family: 'project env update --url: the saved logins made on the previous address',
+    args: ['project', 'env', 'update', 'sso', '--project', 'P', '--url', 'https://shop2.example'],
     stderrShows: true,
   },
   ...(['login', 'refresh', 'cognito', 'bearer', 'odd'] as const).map(name => ({
@@ -812,7 +826,7 @@ describe('server text on a terminal, by command family', () => {
     },
   );
 
-  it("project env get prints a manual environment's login and Portal lines, so each is checked", async () => {
+  it("project env get prints an account's saved login and the Portal line, so each is checked", async () => {
     const printed = await cli([
       'project',
       'env',
@@ -826,7 +840,7 @@ describe('server text on a terminal, by command family', () => {
     expect(printed.exit, printed.stderr).toBe(0);
     const lines = printed.stdout.split('\n');
     for (const start of [
-      `session:     signed in until 2026-11-01T01:00:00Z${SHOWN} ${FORGED}`,
+      `  coach${SHOWN} ${FORGED}   manual (signed in until 2026-11-01T01:00:00Z${SHOWN} ${FORGED})`,
       `portalUrl:   https://portal.shop.example/env${SHOWN} ${FORGED}`,
     ]) {
       expect(

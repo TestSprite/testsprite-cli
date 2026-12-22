@@ -269,7 +269,7 @@ Key behaviors:
 - `--wait` reads execution status until terminal and handles its own backoff — don't wrap it
   in a retry loop.
 - A tunnel run implies `--wait`, with a default timeout of 1200 seconds for the command (ordinary
-  waits default to 600). Run several local frontend tests in ONE command (`run <id> <id> … --env <name>`) instead of starting one process per test. `run --project <id> --env <name>` runs frontend tests and reports backend tests as skipped. They start one run per project (up to 5000 named test IDs per request) through one tunnel; `--max-concurrency` sets the server dispatch limit per execution, default 5 and maximum 15. Each execution is waited on independently; this limit never queues polling. There are
+  waits default to 600). Run several local frontend tests in ONE command (`run <id> <id> … --env <name>`) instead of starting one process per test. `run --project <id> --env <name>` runs frontend tests and reports backend tests as skipped. They start one run per project (up to 5000 named test IDs per request) through one tunnel; the tunnel runs at most 5 tests at once. Each execution is waited on independently; this limit never queues polling. There are
   5 live tunnel bindings per user; `tunnel_binding_limit` is exit 11 and is not
   auto-retried. Reuse a live tunnel with `--tunnel-client` or stop an unused one.
   On a tunnel-limit error, run `testsprite tunnel list`, then `testsprite tunnel stop <id>`

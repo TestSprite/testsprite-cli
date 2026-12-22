@@ -150,7 +150,7 @@ function envsBody(
       name,
       url: `https://${name}.example.com`,
       isDefault: name === defaultName,
-      signIn: { mode: 'account', username: 'qa@example.com' as string | null },
+      accounts: [{ name: 'main', signIn: 'account', username: 'qa@example.com' }],
     })),
   };
 }
@@ -482,32 +482,19 @@ describe('runCiInit', () => {
     });
   });
 
-  it('warns (never blocks) when the environment signs in with a recorded SSO session', async () => {
+  it('warns (never blocks) when an account of the environment signs in with a saved login', async () => {
     const io = collect();
     const envs = envsBody(['default', 'sso']);
-    envs.environments[1]!.signIn = { mode: 'manual', username: null };
+    envs.environments[1]!.accounts.push({ name: 'coach', signIn: 'manual', username: '' });
     await runCiInit(
       opts({ project: 'p', env: 'sso' }),
       deps({ ...io, fetchImpl: initFetch({ envs }) }),
     );
-    expect(io.err.join('\n')).toContain('environment "sso" signs in with a recorded SSO session');
+    expect(io.err.join('\n')).toContain('environment "sso" has a saved login (coach)');
     expect(io.json()).toMatchObject({ wrote: true, environment: 'sso' });
     const quiet = collect();
     await runCiInit(opts({ project: 'p' }), deps({ ...quiet }));
-    expect(quiet.err.join('\n')).not.toContain('recorded SSO session');
-  });
-
-  it('warns the same way when an older server sends the mode as authMode', async () => {
-    const io = collect();
-    const envs = envsBody(['default', 'sso']);
-    const legacy = envs.environments[1]! as unknown as Record<string, unknown>;
-    delete legacy.signIn;
-    legacy.authMode = 'manual';
-    await runCiInit(
-      opts({ project: 'p', env: 'sso' }),
-      deps({ ...io, fetchImpl: initFetch({ envs }) }),
-    );
-    expect(io.err.join('\n')).toContain('environment "sso" signs in with a recorded SSO session');
+    expect(quiet.err.join('\n')).not.toContain('saved login');
   });
 
   it('a blank --env is a typo, not a request for the default', async () => {
@@ -774,9 +761,7 @@ describe('createCiCommand', () => {
     const fetchImpl = vi.fn(
       initFetch({
         envs: {
-          environments: [
-            { name: 'qa', isDefault: true, signIn: { mode: 'public', username: null } },
-          ],
+          environments: [{ name: 'qa', isDefault: true, accounts: [] }],
         },
       }),
     );

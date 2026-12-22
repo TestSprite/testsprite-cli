@@ -30,7 +30,9 @@ import {
   type Page,
   type PaginationFlags,
 } from '../lib/pagination.js';
+import { createProjectAccountCommand } from './project-account.js';
 import { createProjectEnvCommand } from './project-env.js';
+import { createProjectSettingsCommand } from './project-settings.js';
 import { terminalSafe, terminalSafeLine, terminalSafeWriter } from '../lib/terminal-text.js';
 
 export interface CliProject {
@@ -169,7 +171,6 @@ export async function runGet(opts: GetOptions, deps: ProjectDeps = {}): Promise<
 export interface CliCreateProjectRequest {
   type: 'frontend' | 'backend';
   name: string;
-  instruction?: string;
 }
 
 /**
@@ -206,7 +207,6 @@ export function resolveCreatedProjectId(r: CliCreateProjectResponse): string | u
 interface CreateOptions extends CommonOptions {
   type: 'frontend' | 'backend';
   name: string;
-  instruction?: string;
 }
 
 export async function runCreate(
@@ -226,11 +226,7 @@ export async function runCreate(
     throw localValidationError('name', 'must be at most 200 characters');
   }
 
-  const body: CliCreateProjectRequest = {
-    type: opts.type,
-    name: opts.name,
-    ...(opts.instruction !== undefined ? { instruction: opts.instruction } : {}),
-  };
+  const body: CliCreateProjectRequest = { type: opts.type, name: opts.name };
 
   const client = makeClient(opts, deps);
   const rawCreated = await client.post<CliCreateProjectResponse>('/projects', { body });
@@ -284,7 +280,6 @@ export function resolveUpdatedProjectId(r: CliUpdateProjectResponse): string | u
 interface UpdateOptions extends CommonOptions {
   projectId: string;
   name?: string;
-  instruction?: string;
 }
 
 export async function runUpdate(
@@ -293,33 +288,16 @@ export async function runUpdate(
 ): Promise<CliUpdateProjectResponse> {
   const out = makeOutput(opts.output, deps);
 
-  // P1-3: client-side length checks matching server limits.
-  // Reject a whitespace-only `--name` on update too (parity with create); name
-  // stays optional here, so only validate when the flag is supplied.
-  if (opts.name !== undefined && opts.name.trim().length === 0) {
+  if (opts.name === undefined) {
+    throw localValidationError('name', 'is required: a project update changes the name');
+  }
+  if (opts.name.trim().length === 0) {
     throw localValidationError('name', 'must not be empty or whitespace-only');
   }
-  if (opts.name !== undefined && opts.name.length > 200) {
+  if (opts.name.length > 200) {
     throw localValidationError('name', 'must be at most 200 characters');
   }
-  const mutableFields: Record<string, boolean> = {
-    name: opts.name !== undefined,
-    instruction: opts.instruction !== undefined,
-  };
-  const presentFieldNames = Object.entries(mutableFields)
-    .filter(([, present]) => present)
-    .map(([field]) => field);
-  if (presentFieldNames.length === 0) {
-    throw localValidationError('name', 'pass --name or --instruction');
-  }
-
-  const bodyFields: Record<string, string | undefined> = {
-    name: opts.name,
-    instruction: opts.instruction,
-  };
-  const body = Object.fromEntries(
-    Object.entries(bodyFields).filter(([, v]) => v !== undefined),
-  ) as Record<string, string>;
+  const body = { name: opts.name };
   const client = makeClient(opts, deps);
   const rawUpdated = await client.patch<CliUpdateProjectResponse>(
     `/projects/${encodeURIComponent(opts.projectId)}`,
@@ -482,10 +460,6 @@ export function createProjectCommand(deps: ProjectDeps = {}): Command {
     .description('Create a project; add where it runs with `project env create`')
     .option('--type <frontend|backend>', 'project type (required)')
     .option('--name <name>', 'project name (required)')
-    .option(
-      '--instruction <text>',
-      'extra instructions: facts and rules the agent keeps in mind when it explores the app, writes tests or runs them',
-    )
     .addHelpText('after', GLOBAL_OPTS_HINT)
     .action(async (cmdOpts: CreateFlagOpts, command: Command) => {
       if (!cmdOpts.type) throw localValidationError('type', 'is required (frontend|backend)');
@@ -500,7 +474,6 @@ export function createProjectCommand(deps: ProjectDeps = {}): Command {
           ...common,
           type,
           name: cmdOpts.name,
-          instruction: cmdOpts.instruction,
         },
         deps,
       );
@@ -512,9 +485,8 @@ export function createProjectCommand(deps: ProjectDeps = {}): Command {
 
   project
     .command('update <project-id>')
-    .description("Update a project's name or extra instructions")
+    .description('Rename a project; its settings are `project settings`')
     .option('--name <name>', 'new project name')
-    .option('--instruction <text>', 'replace the current instructions (read them with project get)')
     .addHelpText('after', GLOBAL_OPTS_HINT)
     .action(async (projectId: string, cmdOpts: UpdateFlagOpts, command: Command) => {
       await runUpdate(
@@ -522,7 +494,6 @@ export function createProjectCommand(deps: ProjectDeps = {}): Command {
           ...resolveCommonOptions(command, deps.env),
           projectId,
           name: cmdOpts.name,
-          instruction: cmdOpts.instruction,
         },
         deps,
       );
@@ -566,6 +537,9 @@ export function createProjectCommand(deps: ProjectDeps = {}): Command {
   // `project env <verb>` — the per-project environment surface (URL, sign-in,
   // backend credentials, default). Own module; `deps` threaded so tests inject.
   project.addCommand(createProjectEnvCommand(deps));
+  // `project settings <verb>`: what holds for every run and for the agent.
+  project.addCommand(createProjectSettingsCommand(deps));
+  project.addCommand(createProjectAccountCommand(deps));
 
   return project;
 }
@@ -583,12 +557,10 @@ interface ListFlagOpts {
 interface CreateFlagOpts {
   type?: string;
   name?: string;
-  instruction?: string;
 }
 
 interface UpdateFlagOpts {
   name?: string;
-  instruction?: string;
 }
 
 interface DeleteFlagOpts {

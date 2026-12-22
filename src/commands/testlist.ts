@@ -309,8 +309,6 @@ export const runTestlistRemove = (
 
 // ── run ────────────────────────────────────────────────────────────────────
 
-const MAX_TESTLIST_RUN_CONCURRENCY = 50;
-const DEFAULT_TESTLIST_RUN_CONCURRENCY = 10;
 const DEFAULT_TESTLIST_RUN_TIMEOUT_SECONDS = 600;
 const WAIT_REQUEST_TIMEOUT_CUSHION_MS = 5_000;
 
@@ -345,21 +343,10 @@ function parseTestlistTimeoutFlag(raw: string | undefined): number {
   return n;
 }
 
-/** Parse `--max-concurrency <n>` (≥1, default 10). Upper bound is enforced in `runTestlistRun`. */
-function parseTestlistConcurrencyFlag(raw: string | undefined): number {
-  if (raw === undefined) return DEFAULT_TESTLIST_RUN_CONCURRENCY;
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n < 1) {
-    throw localValidationError('max-concurrency', 'must be a positive integer', raw);
-  }
-  return n;
-}
-
 export interface RunTestlistRunOptions extends CommonOptions {
   /** Report what the list run would start, and start nothing. */
   dryRun?: boolean;
   noWait?: boolean;
-  concurrencyIsDefault?: boolean;
   listId: string;
   /** --case (repeatable): run only this subset of the list's cases (== test ids). */
   cases?: string[];
@@ -367,8 +354,6 @@ export interface RunTestlistRunOptions extends CommonOptions {
   wait: boolean;
   /** Shared poll deadline in seconds. */
   timeoutSeconds: number;
-  /** --max-concurrency: server dispatch limit per project execution. */
-  maxConcurrency: number;
   report?: JUnitReportFormat;
   reportFile?: string;
   reportSuiteName?: string;
@@ -446,16 +431,6 @@ function assertNoNotFound(resp: CliTestListRunResponse): void {
  * JUnit XML report (`--report junit`).
  */
 function validateTestlistRunOptions(opts: RunTestlistRunOptions): void {
-  if (
-    !Number.isInteger(opts.maxConcurrency) ||
-    opts.maxConcurrency < 1 ||
-    opts.maxConcurrency > MAX_TESTLIST_RUN_CONCURRENCY
-  ) {
-    throw localValidationError(
-      'max-concurrency',
-      `must be an integer between 1 and ${MAX_TESTLIST_RUN_CONCURRENCY}`,
-    );
-  }
   // Same report-flag rules as `run` via the shared
   // validator: orphan --report-file / --report-suite-name and --report junit
   // without --wait are refused before anything is dispatched (#569).
@@ -529,7 +504,6 @@ export async function runTestlistRun(opts: RunTestlistRunOptions, deps: TestList
     else if (target) targets.set(test.testId, target);
   }
   if (!targets.size) return runTestlistRunCore(opts, deps);
-  const maxConcurrency = tunnelListConcurrency(opts);
   if (backend.length)
     stderr(
       `[advisory] ${backend.length} backend test(s) skipped — tunnel runs frontend tests only.`,
@@ -543,7 +517,7 @@ export async function runTestlistRun(opts: RunTestlistRunOptions, deps: TestList
     .map(test => test.testId);
   cases.push(...(opts.cases ?? []).filter(id => !list.cases?.some(test => test.testId === id)));
   return withEnvironmentTunnel(
-    { ...opts, maxConcurrency, requestTimeoutMs: waitRequestTimeoutMs({ ...opts, wait: true }) },
+    { ...opts, requestTimeoutMs: waitRequestTimeoutMs({ ...opts, wait: true }) },
     deps,
     [...targets.values()],
     'run',
@@ -551,22 +525,11 @@ export async function runTestlistRun(opts: RunTestlistRunOptions, deps: TestList
       context.targets = targets;
       context.skipped = backend;
       return runTestlistRunCore(
-        { ...opts, cases, wait: true, maxConcurrency },
+        { ...opts, cases, wait: true },
         { ...deps, environmentTunnel: context },
       );
     },
   );
-}
-
-/** How many of a list's tests run at once through a tunnel: 5, or --max-concurrency up to 10. */
-function tunnelListConcurrency(opts: RunTestlistRunOptions): number {
-  const maxConcurrency = opts.concurrencyIsDefault ? 5 : opts.maxConcurrency;
-  if (maxConcurrency > 10)
-    throw localValidationError(
-      'max-concurrency',
-      'tunnel runs support at most 10 concurrent runs (default 5)',
-    );
-  return maxConcurrency;
 }
 
 /**
@@ -611,7 +574,6 @@ async function previewTestlistRun(
     else tunnelProjects.add(test.projectId);
   }
   if (tunnelProjects.size) {
-    tunnelListConcurrency(opts);
     // A tunnel run names its tests: the list's frontend tests, and any id the
     // caller named that the list does not hold, for the server to report.
     testIds = (list?.cases ?? [])
@@ -689,7 +651,6 @@ async function runTestlistRunCore(opts: RunTestlistRunOptions, deps: TestListDep
         awaitingReceipt = testIds;
         const response = await client.triggerTestListRun(opts.listId, {
           testIds,
-          maxConcurrency: target ? deps.environmentTunnel.maxConcurrency : opts.maxConcurrency,
           ...(target
             ? { targetUrl: target.targetUrl, tunnelClientId: deps.environmentTunnel.clientId }
             : {}),
@@ -702,21 +663,6 @@ async function runTestlistRunCore(opts: RunTestlistRunOptions, deps: TestListDep
             response,
             response.accepted.flatMap(row => (row.runId ? [row.runId] : [])),
           );
-          if (
-            response.accepted.some(row => row.runId) &&
-            (!Number.isInteger(response.maxConcurrency) ||
-              response.maxConcurrency! < 1 ||
-              response.maxConcurrency! > deps.environmentTunnel.maxConcurrency)
-          ) {
-            await deps.environmentTunnel.cancelActive();
-            throw new ApiError({
-              code: 'UNSUPPORTED',
-              message: 'The server did not confirm the requested local concurrency limit.',
-              nextAction: 'Upgrade the backend before retrying this local test-list run.',
-              requestId: 'local',
-              details: { field: 'maxConcurrency' },
-            });
-          }
         }
       }
     } catch (err) {
@@ -752,7 +698,6 @@ async function runTestlistRunCore(opts: RunTestlistRunOptions, deps: TestListDep
   } else {
     resp = await client.triggerTestListRun(opts.listId, {
       ...(opts.cases?.length ? { testIds: opts.cases } : {}),
-      maxConcurrency: opts.maxConcurrency,
     });
   }
 
@@ -1300,7 +1245,6 @@ export async function runTestlistRunFromCommand(
     dryRun?: boolean;
     wait?: boolean;
     timeout?: string;
-    maxConcurrency?: string;
     report?: string;
     reportFile?: string;
     reportSuiteName?: string;
@@ -1316,9 +1260,7 @@ export async function runTestlistRunFromCommand(
       cases: testIds.length ? testIds : undefined,
       wait: opts.wait === true,
       noWait: command.getOptionValueSource('wait') === 'cli' && opts.wait === false,
-      concurrencyIsDefault: opts.maxConcurrency === undefined,
       timeoutSeconds: parseTestlistTimeoutFlag(opts.timeout),
-      maxConcurrency: parseTestlistConcurrencyFlag(opts.maxConcurrency),
       report: parseJUnitReportFormat(opts.report),
       reportFile: opts.reportFile,
       reportSuiteName: opts.reportSuiteName,

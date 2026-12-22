@@ -6,13 +6,18 @@ const env = (over: Partial<PlanEnvironment>): PlanEnvironment => ({
   name: 'staging',
   url: 'https://staging.example.com',
   isDefault: false,
-  signIn: { mode: 'public', username: null },
+  accounts: [],
   ...over,
 });
 
 describe('environmentNotes', () => {
-  it('says nothing for a public app anyone can open', () => {
+  it('says nothing for an app with no account, or with one that signs in with a password', () => {
     expect(environmentNotes(env({}))).toEqual([]);
+    expect(environmentNotes(env({ accounts: [{ name: 'main', signIn: 'account' }] }))).toEqual([]);
+  });
+
+  it('says nothing for a backend project, whose environments list no accounts', () => {
+    expect(environmentNotes(env({ accounts: undefined }))).toEqual([]);
   });
 
   it('says nothing for an app on this machine: the agent asks for the tunnel itself', () => {
@@ -21,20 +26,22 @@ describe('environmentNotes', () => {
 
   it('keeps its own words after a name that opens an escape', () => {
     const [note] = environmentNotes(
-      env({ name: 'stg\u001b]', signIn: { mode: 'manual', username: null } }),
+      env({ name: 'stg\u001b]', accounts: [{ name: 'coach', signIn: 'manual' }] }),
     ).map(note => terminalSafe(note));
-    expect(note).toContain('The "stg" environment signs in by hand');
+    expect(note).toContain('The "stg" environment has a saved login (coach)');
   });
 
-  it('says a single sign-on needs a person in the live browser', () => {
-    expect(environmentNotes(env({ signIn: { mode: 'manual', username: null } }))[0]).toContain(
-      "a person can sign in once in the conversation's live browser",
+  it('names every saved login and says each needs a person in the live browser', () => {
+    const [note] = environmentNotes(
+      env({
+        accounts: [
+          { name: 'main', signIn: 'account' },
+          { name: 'coach', signIn: 'manual' },
+          { name: 'owner', signIn: 'manual' },
+        ],
+      }),
     );
-  });
-
-  it('points at adding a test account when none is stored', () => {
-    expect(environmentNotes(env({ signIn: { mode: 'account', username: null } }))[0]).toContain(
-      'in the Portal (project → Settings → Environments → staging)',
-    );
+    expect(note).toContain('has a saved login (coach, owner)');
+    expect(note).toContain("a person can sign in once in the conversation's live browser");
   });
 });

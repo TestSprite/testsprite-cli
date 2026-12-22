@@ -56,8 +56,10 @@ The repository now remembers the project, so the commands below need no `--proje
 Deployed:
 
 ```bash
-testsprite project env create --name default --url <app-url> \
-  [--username <user> --password-file <path-to-secret>]
+testsprite project env create --name default --url <app-url>
+# only if the app needs sign-in: the account its tests sign in as
+testsprite project account create main --env default \
+  --username <user> --password-file <path-to-secret>
 ```
 
 Local frontend (start the app first):
@@ -72,8 +74,8 @@ a warning; a run on it exits 5, so start the app first.
 A backend project can't be local: its environment must point at a publicly deployed API.
 Local runs work on Free and need `run:tunnel` (mint a new key if missing).
 
-With a frontend test account, the cloud agent logs in through the tunnel using the
-environment's username/password. OTP environments are refused before charge (exit 6).
+With an account on the environment, the cloud agent logs in through the tunnel using
+its username/password. OTP environments are refused before charge (exit 6).
 
 Backend: configure the API credential once on its environment (ask the user for the value —
 never invent it or reuse a key you happened to see). The agent's tests read it from the

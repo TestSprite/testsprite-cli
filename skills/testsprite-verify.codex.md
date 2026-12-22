@@ -60,8 +60,8 @@ testsprite run <test-id> --testlist <listId> --wait
 - A tunnel run implies `--wait` (shared 1200 s deadline; public: 600). A dead port exits 5 before charge;
   start the app first. Environment `--url` rejects private (non-loopback) hosts;
   the app's entry path may follow the port. `--env` keeps its sign-in settings.
-- Run local ids together in one `run`; `run --project <id> --env local` skips BE tests. One run per project, one tunnel, 5 tests at once per execution by default
-  (`--max-concurrency` 1–15, a server dispatch cap only). Each distinct run is waited on independently. Five live bindings per user; `tunnel_binding_limit`
+- Run local ids together in one `run`; `run --project <id> --env local` skips BE tests. One run per project, one tunnel, at most 5 tests at once through the tunnel.
+  Each distinct run is waited on independently. Five live bindings per user; `tunnel_binding_limit`
   exits 11 without retry. Use `tunnel list` then `tunnel stop <id>` or `--all --confirm`.
 - Keep each run's `Run <id>` line and its stdout `portalUrl:` link (a no-wait `--testlist` launch has none until `run wait`). All waits return `runs[].runId`,
   `results[].resultId` and counts in `summary`. Only an incomplete timeout or

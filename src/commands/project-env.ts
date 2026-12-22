@@ -1,10 +1,11 @@
 /**
  * `testsprite project env <verb>` — the per-project environment surface.
  *
- * An environment is a named bundle of "how to reach and log in to the app": a
- * URL and a login method. `run --env <name>`
- * picks one by NAME, which is unique per project server-side; the default
- * environment is what every run without `--env` has always used.
+ * An environment is a named address a project's tests run against.
+ * `run --env <name>` picks one by NAME, which is unique per project
+ * server-side; the default environment is what every run without `--env` has
+ * always used. Who a frontend test signs in as there is an account
+ * (`project-account.ts`); a backend environment carries its API sign-in.
  *
  * A loopback URL names an app on this machine. `--local <port>` is shorthand
  * for `--url http://localhost:<port>`; both send the existing local marker.
@@ -12,9 +13,9 @@
  * private addresses and non-http(s) URLs remain rejected.
  *
  * Thin facade over `/api/cli/v1/projects/{id}/env`; the server owns every
- * rule (name uniqueness, default recompute, credential storage). Passwords go
- * up in the request body and are never echoed — not by the server, not by any
- * renderer here.
+ * rule (name uniqueness, default recompute, credential storage). A credential
+ * goes up in the request body and is never echoed — not by the server, not by
+ * any renderer here.
  */
 import { Command } from 'commander';
 import {
@@ -39,14 +40,7 @@ import { renderTextTable, type TextTableColumn } from '../lib/text-table.js';
 import type { ProjectDeps } from './project.js';
 import { readRepository, runGit } from '../lib/conversation/change.js';
 import { PROJECT_OPTION_HELP, selectProject } from '../lib/conversation/context.js';
-import {
-  parseSessionTtl,
-  parseSignInMode,
-  signInValidationError,
-  validateSignInFlags,
-} from './project-sign-in.js';
 import { terminalSafeLine, terminalSafeWriter } from '../lib/terminal-text.js';
-import { environmentsWithSignIn } from '../lib/environment-sign-in.js';
 import { recordTelemetryExtras } from '../lib/telemetry.js';
 
 // ---------------------------------------------------------------------------
@@ -64,43 +58,57 @@ export interface CliProjectEnvironment {
    */
   url: string;
   isDefault: boolean;
-  /** How a run signs in: the mode, the account it uses and, for `manual`, the captured session. */
-  signIn: CliSignIn;
+  /**
+   * Frontend projects: the accounts a test can sign in as here. An environment
+   * with no sign-in has none. Absent on a backend project, whose sign-in is `api`.
+   */
+  accounts?: CliEnvironmentAccount[];
   updatedAt: string;
   variables?: Record<string, string>;
+  /**
+   * The most frontend tests in flight at once here, across every run on it.
+   * `null` when nobody set one: the environment follows the server's default.
+   * Absent from older servers.
+   */
+  maxConcurrency?: number | null;
+  /**
+   * The number its runs are held to: its own limit or the server's default,
+   * and no more than a tunnel carries on a local environment. Absent from
+   * older servers.
+   */
+  effectiveMaxConcurrency?: number;
   /**
    * Backend projects only: the environment as the project's agent reads it in
    * `environments/<name>.md`. Reports what is set; never a credential, password
    * or secret header value.
    */
   api?: CliApiEnvironment;
-  /**
-   * The environment's settings in the Portal: the page opens its dialog, where a
-   * manual login is captured. Absent from older servers; `null` when none resolves.
-   */
+  /** The environment's settings page in the Portal; `null` when none resolves. */
   portalUrl?: string | null;
 }
 
-/** How a run signs in to an environment, as the server reports it. */
-export interface CliSignIn {
+/** One account on an environment, as the server reports it. Never carries a password. */
+export interface CliEnvironmentAccount {
+  name: string;
+  description?: string | null;
   /**
-   * `account` (the stored test account), `otp` (a one-time-code account),
-   * `manual` (a human-captured Google/SSO session, set up in the Portal) or
-   * `public` (no sign-in). Open string, rendered verbatim, so a mode added
-   * server-side shows up without a CLI release.
+   * `account` (a username and password), `otp` (a one-time code) or `manual`
+   * (a login a person saved in the Portal). Open string, rendered verbatim, so
+   * a way of signing in added server-side shows up without a CLI release.
    */
-  mode: string;
+  signIn: string;
   /**
-   * The account the mode signs in with: the stored test-account username, or
-   * the inbox provisioned for a one-time-code account; `null` when the mode
-   * keeps none. The password is never returned.
+   * The username it signs in with, or the inbox provisioned for its one-time
+   * codes; `null` when it keeps none. The password is never returned.
    */
-  username: string | null;
-  /** Manual environments only: the login a run would use now. */
+  username?: string | null;
+  /** Every run signs a new account up and runs this account's tests as it. Set in the Portal. */
+  newAccountPerRun?: boolean;
+  /** A `manual` account's saved login. */
   session?: CliSignInSession;
 }
 
-/** A manual environment's captured login, by the rule a run applies before it starts. */
+/** A saved login, by the rule a run applies before it starts. */
 export interface CliSignInSession {
   /** `valid`, `never` (nobody has logged in yet) or `expired`. Open string, rendered verbatim. */
   state: string;
@@ -164,7 +172,7 @@ export interface CliProjectEnvDeleteResponse {
 // not import `project.ts` at runtime — that file imports this one).
 // ---------------------------------------------------------------------------
 
-function resolveCommonOptions(command: Command, env?: NodeJS.ProcessEnv): CommonOptions {
+export function resolveCommonOptions(command: Command, env?: NodeJS.ProcessEnv): CommonOptions {
   const globals = command.optsWithGlobals() as Partial<CommonOptions> & {
     requestTimeout?: string;
   };
@@ -178,7 +186,7 @@ function resolveCommonOptions(command: Command, env?: NodeJS.ProcessEnv): Common
   };
 }
 
-function makeClient(opts: CommonOptions, deps: ProjectDeps): HttpClient {
+export function makeClient(opts: CommonOptions, deps: ProjectDeps): HttpClient {
   return makeHttpClient(opts, {
     env: deps.env,
     credentialsPath: deps.credentialsPath,
@@ -187,7 +195,7 @@ function makeClient(opts: CommonOptions, deps: ProjectDeps): HttpClient {
   });
 }
 
-function makeOutput(mode: OutputMode, deps: ProjectDeps): Output {
+export function makeOutput(mode: OutputMode, deps: ProjectDeps): Output {
   return new Output(mode, { stdout: deps.stdout, stderr: deps.stderr });
 }
 
@@ -200,7 +208,7 @@ function stderrOf(deps: ProjectDeps): (line: string) => void {
  * `TESTSPRITE_PROJECT_ID`, else the one last used in this folder (its
  * repository's root, else the working directory), named on stderr then.
  */
-async function projectOf(
+export async function projectOf(
   flag: string | undefined,
   opts: CommonOptions,
   deps: ProjectDeps,
@@ -305,11 +313,54 @@ function collectVar(value: string, previous: string[]): string[] {
   return [...previous, value];
 }
 
-function unsupportedServer(feature: string): ApiError {
+/** The range the server stores; checked here so a bad number costs no request. */
+const MAX_CONCURRENCY_CEILING = 100;
+
+function parseMaxConcurrency(raw: string): number {
+  if (!/^[1-9]\d*$/.test(raw) || Number(raw) > MAX_CONCURRENCY_CEILING)
+    throw localValidationError(
+      `--max-concurrency must be an integer from 1 to ${MAX_CONCURRENCY_CEILING}.`,
+      'max-concurrency',
+    );
+  return Number(raw);
+}
+
+/**
+ * An older server drops the field without saying so. Its environments carry no
+ * `maxConcurrency`, so one read tells before anything is written.
+ */
+async function assertMaxConcurrencySupport(client: HttpClient, projectId: string): Promise<void> {
+  let listed: CliProjectEnvListResponse;
+  try {
+    listed = await client.get<CliProjectEnvListResponse>(envPath(projectId));
+  } catch (err) {
+    // A key may write projects without reading them: the response echo decides then.
+    if (err instanceof ApiError && err.httpStatus === 403) return;
+    throw err;
+  }
+  if (listed.environments?.some(environment => environment.maxConcurrency === undefined))
+    throw unsupportedServer('--max-concurrency');
+}
+
+/** The write went through but the limit did not come back as asked. */
+function maxConcurrencyNotApplied(name: string): ApiError {
+  const message = `The server did not apply --max-concurrency; environment '${name}' keeps its earlier limit.`;
   return ApiError.fromEnvelope({
     error: {
       code: 'UNSUPPORTED',
-      message: `The server is too old to support ${feature}.${feature === 'project env get' ? '' : ' No requested write was sent.'}`,
+      message,
+      nextAction: `${message} After the server is upgraded, run: testsprite project env update ${name} --max-concurrency <n>`,
+      requestId: 'local',
+      details: {},
+    },
+  });
+}
+
+export function unsupportedServer(feature: string, kind: 'read' | 'write' = 'write'): ApiError {
+  return ApiError.fromEnvelope({
+    error: {
+      code: 'UNSUPPORTED',
+      message: `The server is too old to support ${feature}.${kind === 'read' ? '' : ' No requested write was sent.'}`,
       nextAction: `Upgrade the server before using ${feature}.`,
       requestId: 'local',
       details: {},
@@ -361,7 +412,6 @@ async function assertEnvironmentWriteSupport(
 function confirmRequestedEffects(
   environment: CliProjectEnvironment | undefined,
   requested: {
-    clearCredentials?: boolean;
     variables?: Record<string, string>;
   },
   urlMayHaveChanged: boolean,
@@ -370,13 +420,9 @@ function confirmRequestedEffects(
     projectId: string;
     name: string;
     appliedFields: string[];
-    passwordSupplied?: boolean;
   },
 ): void {
   const unapplied: string[] = [];
-  if (requested.clearCredentials && environment?.signIn.username !== null) {
-    unapplied.push('--clear-credentials');
-  }
   if (requested.variables !== undefined) {
     const returned = environment?.variables;
     if (
@@ -393,16 +439,11 @@ function confirmRequestedEffects(
   if (unapplied.length === 0) return;
   // A create already wrote the environment, so "retry" would hit a name
   // conflict; say what exists and how to finish once the server supports it.
-  const receipt = created
+  const message = created
     ? `The server did not apply ${unapplied.join(' / ')}; environment '${created.name}' was created without them.`
     : updated
       ? `The server did not apply ${unapplied.join(' / ')}; environment '${updated.name}' ${updated.appliedFields.length ? `was updated (${updated.appliedFields.join(' / ')} applied)` : 'accepted the update'}.`
       : `The server did not apply ${unapplied.join(' / ')}; upgrade the server or retry.`;
-  const message =
-    receipt +
-    (updated?.passwordSupplied
-      ? ' --password was supplied; its stored value is not returned.'
-      : '');
   const retryFlags = unapplied.map(flag => (flag === '--var' ? '--var KEY=VALUE' : flag)).join(' ');
   const nextAction = created
     ? `${message} After the server is upgraded, run: testsprite project env update ${created.name} ${retryFlags}`
@@ -418,29 +459,6 @@ function confirmRequestedEffects(
       details: {},
     },
   });
-}
-
-/**
- * Pure validation for `--password` / `--password-file`: mutual exclusion and
- * non-empty inline value. No filesystem I/O (see `resolvePassword`).
- */
-function assertPasswordFlagsValid(opts: { password?: string; passwordFile?: string }): void {
-  if (opts.password !== undefined && opts.passwordFile !== undefined) {
-    throw localValidationError('--password and --password-file are mutually exclusive.');
-  }
-  if (opts.password !== undefined && opts.password.trim().length === 0) {
-    throw localValidationError('--password must not be empty or whitespace-only');
-  }
-}
-
-/** Resolve `--password` / `--password-file` (mutually exclusive; never both). Real path only. */
-function resolvePassword(opts: { password?: string; passwordFile?: string }): string | undefined {
-  assertPasswordFlagsValid(opts);
-  if (opts.password !== undefined) return opts.password;
-  if (opts.passwordFile !== undefined) {
-    return readSecretFileGuarded('password-file', opts.passwordFile);
-  }
-  return undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -614,45 +632,23 @@ function warnIfSignInFailed(
   );
 }
 
-function describeAuth(env: CliProjectEnvironment): string {
-  if (env.api) {
-    return [
-      terminalSafeLine(env.api.auth),
-      env.api.credentialSet ? '(credential set)' : '',
-      env.api.authError ? '(sign-in failing)' : '',
-    ]
-      .filter(Boolean)
-      .join(' ');
-  }
-  // The mode, and the account it signs in with when it has one.
-  const { mode, username } = env.signIn;
-  const account =
-    username !== null
-      ? `(${terminalSafeLine(username)})`
-      : mode === 'account'
-        ? '(none stored)'
-        : '';
-  return account ? `${terminalSafeLine(mode)} ${account}` : terminalSafeLine(mode);
+function describeApiAuth(api: CliApiEnvironment): string {
+  return [
+    terminalSafeLine(api.auth),
+    api.credentialSet ? '(credential set)' : '',
+    api.authError ? '(sign-in failing)' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 }
 
-const LIST_SESSION: Record<string, string> = {
+export const LIST_SESSION: Record<string, string> = {
   valid: 'signed in',
   never: 'not logged in',
   expired: 'expired',
 };
 
-/** The list's AUTH cell: the mode and, for a manual environment, whether its login is usable. */
-function listAuth(env: CliProjectEnvironment): string {
-  if (env.api) return describeAuth(env);
-  const { mode, session } = env.signIn;
-  if (!session) return terminalSafeLine(mode);
-  const said = Object.hasOwn(LIST_SESSION, session.state)
-    ? LIST_SESSION[session.state]
-    : terminalSafeLine(session.state);
-  return `${terminalSafeLine(mode)} (${said})`;
-}
-
-/** A manual environment's login, for `get`. */
+/** A saved login, for `get`. */
 function describeSession(session: CliSignInSession): string {
   switch (session.state) {
     case 'valid':
@@ -668,6 +664,27 @@ function describeSession(session: CliSignInSession): string {
   }
 }
 
+/** How an account signs in, for `get`: the way, then its username or the state of its saved login. */
+function describeAccount(account: CliEnvironmentAccount): string {
+  // The stored sign-in is not what a run uses while a new account is signed up for each run.
+  if (account.newAccountPerRun) return 'new account per run';
+  const signIn = terminalSafeLine(account.signIn);
+  if (account.session) return `${signIn} (${describeSession(account.session)})`;
+  return account.username ? `${signIn} (${terminalSafeLine(account.username)})` : signIn;
+}
+
+/** `get`'s account lines: how many, then one line per account. */
+function renderAccountLines(accounts: readonly CliEnvironmentAccount[]): string[] {
+  const names = accounts.map(account => terminalSafeLine(account.name));
+  const width = Math.max(0, ...names.map(name => name.length));
+  return [
+    `accounts:    ${accounts.length}`,
+    ...accounts.map(
+      (account, index) => `  ${names[index]!.padEnd(width)}   ${describeAccount(account)}`,
+    ),
+  ];
+}
+
 /**
  * "in the Portal" and where: the environment's own page when the server links it,
  * else the way there.
@@ -677,6 +694,19 @@ function inPortal(env: CliProjectEnvironment, step?: string): string {
   return env.portalUrl
     ? `in the Portal: ${terminalSafeLine(env.portalUrl)}${then}`
     : `in the Portal (project → Settings → Environments → ${terminalSafeLine(env.name)}${then})`;
+}
+
+/**
+ * The limit as text: the number runs are held to, marked when nobody chose it.
+ * A server that does not send that number gets the chosen limit alone.
+ */
+function limitText(env: CliProjectEnvironment): string {
+  if (env.maxConcurrency === undefined) return '—';
+  if (env.effectiveMaxConcurrency === undefined)
+    return env.maxConcurrency === null ? 'default' : String(env.maxConcurrency);
+  return env.maxConcurrency === null
+    ? `${env.effectiveMaxConcurrency} (default)`
+    : String(env.effectiveMaxConcurrency);
 }
 
 const ENV_LIST_COLUMNS: ReadonlyArray<TextTableColumn<CliProjectEnvironment>> = [
@@ -692,18 +722,32 @@ const ENV_LIST_COLUMNS: ReadonlyArray<TextTableColumn<CliProjectEnvironment>> = 
     render: env => env.url,
   },
   {
-    header: 'AUTH',
-    width: rows => Math.max(4, ...rows.map(env => listAuth(env).length)),
-    render: listAuth,
+    header: 'LIMIT',
+    width: rows => Math.max(5, ...rows.map(env => limitText(env).length)),
+    render: limitText,
   },
-  { header: 'ACCOUNT', width: 0, render: env => env.signIn.username ?? '—' },
 ];
+
+/** A frontend project's last column: the accounts each environment has, by name. */
+const ACCOUNTS_COLUMN: TextTableColumn<CliProjectEnvironment> = {
+  header: 'ACCOUNTS',
+  width: 0,
+  render: env => env.accounts?.map(account => account.name).join(', ') || '—',
+};
+
+/** A backend project's last column: how runs sign in to the API. */
+const API_AUTH_COLUMN: TextTableColumn<CliProjectEnvironment> = {
+  header: 'AUTH',
+  width: 0,
+  render: env => (env.api ? describeApiAuth(env.api) : '—'),
+};
 
 function renderEnvListText(r: CliProjectEnvListResponse): string {
   if (r.environments.length === 0) {
     return 'No environments. Create one with: testsprite project env create --name <name> --url <url>';
   }
-  return renderTextTable(r.environments, ENV_LIST_COLUMNS);
+  const last = r.environments.some(env => env.api) ? API_AUTH_COLUMN : ACCOUNTS_COLUMN;
+  return renderTextTable(r.environments, [...ENV_LIST_COLUMNS, last]);
 }
 
 const STATIC_API_AUTHS = ['bearer', 'basic', 'apikey'];
@@ -746,21 +790,16 @@ function renderApiLines(api: CliApiEnvironment): string[] {
 }
 
 function renderEnvText(env: CliProjectEnvironment): string {
-  const session = env.signIn.session;
   const lines = [
     `name:        ${terminalSafeLine(env.name)}`,
     `id:          ${terminalSafeLine(env.id)}`,
     `default:     ${env.isDefault ? 'yes' : 'no'}`,
     `url:         ${terminalSafeLine(env.url)}`,
-    ...(env.api
-      ? [`auth:        ${describeAuth(env)}`, ...renderApiLines(env.api)]
-      : [`signIn:      ${describeAuth(env)}`]),
-    ...(session
-      ? [
-          `session:     ${describeSession(session)}`,
-          `session-ttl: ${session.ttlSeconds === -1 ? 'never expires' : `${terminalSafeLine(String(session.ttlSeconds))}s`}`,
-        ]
-      : []),
+    ...(env.api ? [`auth:        ${describeApiAuth(env.api)}`, ...renderApiLines(env.api)] : []),
+    ...(env.accounts ? renderAccountLines(env.accounts) : []),
+    ...(env.maxConcurrency === undefined
+      ? []
+      : [`maxConcurrency: ${terminalSafeLine(limitText(env))}`]),
     `updatedAt:   ${terminalSafeLine(env.updatedAt)}`,
     ...(env.portalUrl ? [`portalUrl:   ${terminalSafeLine(env.portalUrl)}`] : []),
   ];
@@ -778,15 +817,17 @@ function renderEnvText(env: CliProjectEnvironment): string {
  * verbatim BY DESIGN so that success data round-trips byte-identical — see the
  * comment on `Output.print` and `redact.ts` — and this codebase treats an
  * unrecognized field on a success payload as something to PASS THROUGH, not
- * drop (`project get`'s `defaultEnvironment`/`environmentCount`, and
- * `CliProjectEnvironment.signIn.mode` itself
- * is an open string specifically so a mode added server-side shows up
- * without a CLI release). An allow-list here would silently swallow any new
+ * drop (`project get`'s `defaultEnvironment`/`environmentCount`, and an
+ * account's `signIn` itself
+ * is an open string specifically so a way of signing in added server-side
+ * shows up without a CLI release). An allow-list here would silently swallow any new
  * field the server starts returning until the CLI ships again — so this
  * shallow-copies the environment and removes only the two shapes a
  * regression could use to leak a credential: a stray top-level `password`
  * and the Portal's raw `config` object (see the type comment above — the
- * wire shape is documented to never carry either). `variables` gets the same
+ * wire shape is documented to never carry either). It also leaves out
+ * `signIn`, the one sign-in the server still sends for CLIs that predate
+ * `accounts`: `accounts` says the same and more. `variables` gets the same
  * treatment as the reserved-key set the CLI already enforces on `--var`
  * (`RESERVED_VARIABLE_KEYS`, mirrored server-side): everything else in
  * `variables` — and everything else on the environment — passes through
@@ -800,6 +841,7 @@ function forDisplay(env: CliProjectEnvironment | undefined): CliProjectEnvironme
   const clone: Record<string, unknown> = { ...(env as unknown as Record<string, unknown>) };
   delete clone.password;
   delete clone.config;
+  delete clone.signIn;
   if (
     clone.variables !== undefined &&
     clone.variables !== null &&
@@ -838,9 +880,7 @@ export async function runEnvList(
 ): Promise<CliProjectEnvListResponse> {
   const out = makeOutput(opts.output, deps);
   const client = makeClient(opts, deps);
-  const res = environmentsWithSignIn(
-    await client.get<CliProjectEnvListResponse>(envPath(opts.projectId)),
-  );
+  const res = await client.get<CliProjectEnvListResponse>(envPath(opts.projectId));
   out.print(envListForPrint(res), data => renderEnvListText(data as CliProjectEnvListResponse));
   return res;
 }
@@ -854,12 +894,10 @@ export async function runEnvGet(
   const client = makeClient(opts, deps);
   let res: CliProjectEnvUpdateResponse;
   try {
-    res = environmentsWithSignIn(
-      await client.get<CliProjectEnvUpdateResponse>(envPath(opts.projectId, name)),
-    );
+    res = await client.get<CliProjectEnvUpdateResponse>(envPath(opts.projectId, name));
   } catch (err) {
     if (err instanceof ApiError && err.httpStatus === 404 && !err.details.resource)
-      throw unsupportedServer('project env get');
+      throw unsupportedServer('project env get', 'read');
     throw err;
   }
   out.print(envForPrint(res), data =>
@@ -877,14 +915,9 @@ interface EnvCreateOptions extends CommonOptions, ApiAuthFlags {
   name?: string;
   /** A loopback URL names an app on this machine: the write sends the marker and checks the port. */
   url?: string;
-  username?: string;
-  password?: string;
-  passwordFile?: string;
   vars?: string[];
   setDefault?: boolean;
-  signIn?: string;
-  otpChannel?: string[];
-  sessionTtl?: string;
+  maxConcurrency?: string;
 }
 
 export async function runEnvCreate(
@@ -912,33 +945,9 @@ export async function runEnvCreate(
     });
   }
   const url = opts.url!;
-  const signIn = opts.signIn === undefined ? undefined : parseSignInMode(opts.signIn, '--sign-in');
-  validateSignInFlags(signIn, opts, true);
-  if (localTarget && (signIn === 'otp' || signIn === 'manual')) {
-    throw signInValidationError(
-      '--sign-in otp and --sign-in manual are not available for local environments (runs through the tunnel sign in inline); use --sign-in public or account.',
-      'local-environment-sign-in-unsupported',
-    );
-  }
-  const otpChannels = opts.otpChannel?.flatMap(value =>
-    value.split(',').map(channel => channel.trim()),
-  );
-  if (
-    otpChannels &&
-    (otpChannels.length === 0 ||
-      otpChannels.some(channel => channel !== 'email' && channel !== 'sms'))
-  ) {
-    throw signInValidationError('--otp-channel accepts email and sms only.');
-  }
-  const uniqueOtpChannels = otpChannels === undefined ? undefined : [...new Set(otpChannels)];
   const variables = parseVariables(opts.vars);
-  const passwordGiven = opts.password !== undefined || opts.passwordFile !== undefined;
-  if (signIn === undefined && (opts.username !== undefined) !== passwordGiven) {
-    // Half an account would be stored on a public environment.
-    throw localValidationError(
-      '--username and --password (or --password-file) go together; pass both for a test account, or neither.',
-    );
-  }
+  const maxConcurrency =
+    opts.maxConcurrency === undefined ? undefined : parseMaxConcurrency(opts.maxConcurrency);
   assertApiAuthFlagsValid(opts, true);
 
   const client = makeClient(opts, deps);
@@ -948,25 +957,19 @@ export async function runEnvCreate(
     deadPortWarning = await storedLocalTargetWarning(localTarget, deps.localPortProbeDeps);
   }
 
-  const password = resolvePassword(opts);
   const body: Record<string, unknown> = { name, url };
   // The marker rides with the URL: it is what authorizes storing a loopback
   // address, and it lives on the environment the server creates.
   if (localTarget) body.originMode = 'local';
-  if (opts.username !== undefined) body.username = opts.username;
-  if (password !== undefined) body.password = password;
   if (opts.setDefault) body.setDefault = true;
   if (variables !== undefined) body.variables = variables;
-  if (signIn !== undefined) body.signIn = signIn;
-  if (signIn === 'otp') body.otpChannels = uniqueOtpChannels ?? ['email'];
-  if (opts.sessionTtl !== undefined) body.sessionReuseTtlSeconds = parseSessionTtl(opts.sessionTtl);
+  if (maxConcurrency !== undefined) body.maxConcurrency = maxConcurrency;
   Object.assign(body, resolveApiAuthBody(opts));
 
   if (variables !== undefined)
     await assertEnvironmentWriteSupport(client, opts.projectId, name, '--var');
-  const res = environmentsWithSignIn(
-    await client.post<CliProjectEnvCreateResponse>(envPath(opts.projectId), { body }),
-  );
+  if (maxConcurrency !== undefined) await assertMaxConcurrencySupport(client, opts.projectId);
+  const res = await client.post<CliProjectEnvCreateResponse>(envPath(opts.projectId), { body });
   confirmRequestedEffects(res.environment, { variables }, false, {
     projectId: opts.projectId,
     name: res.environment?.name ?? name,
@@ -974,16 +977,19 @@ export async function runEnvCreate(
   if (apiAuthFlagNames(opts).length > 0 && res.environment?.api === undefined) {
     throw apiAuthNotApplied(res.environment?.name ?? name, true);
   }
+  if (maxConcurrency !== undefined && res.environment?.maxConcurrency !== maxConcurrency)
+    throw maxConcurrencyNotApplied(res.environment?.name ?? name);
   if (opts.output === 'text') warnIfSignInFailed(res.environment, body, stderr);
   out.print(envForPrint(res), data =>
     renderEnvText((data as CliProjectEnvCreateResponse).environment),
   );
-  if (opts.output === 'text' && signIn === 'manual')
+  // A frontend environment starts with no account; a backend one has none to add.
+  if (opts.output === 'text' && res.environment?.accounts?.length === 0) {
+    const created = terminalSafeLine(res.environment.name);
     stderr(
-      `SSO selected: runs will NOT be signed in until someone logs in once ${inPortal(res.environment, 'Log in')}.`,
+      `${created} has no account yet. If the app needs sign-in, add one: testsprite project account create main --env ${created} --username <user> --password-file <path>`,
     );
-  if (opts.output === 'text' && signIn === 'otp')
-    stderr(`OTP selected: see the provisioned inbox/phone ${inPortal(res.environment)}.`);
+  }
   // Said once, when the address is stored: the agent can only open an app on
   // this machine through a tunnel the user starts, and `plan` has no flag for it.
   if (opts.output === 'text' && localTarget) stderr(LOCAL_ENVIRONMENT_HINT);
@@ -1039,12 +1045,9 @@ interface EnvUpdateOptions extends CommonOptions, ApiAuthFlags {
   name: string;
   /** A loopback URL repoints at an app on this machine (see `runEnvCreate`). */
   url?: string;
-  username?: string;
-  password?: string;
-  passwordFile?: string;
-  clearCredentials?: boolean;
   vars?: string[];
   rename?: string;
+  maxConcurrency?: string;
 }
 
 export async function runEnvUpdate(
@@ -1072,40 +1075,22 @@ export async function runEnvUpdate(
       });
   }
   const url = opts.url;
-  if (opts.username !== undefined && opts.username.trim().length === 0) {
-    throw localValidationError('--username must not be empty or whitespace-only');
-  }
   const rename = opts.rename !== undefined ? requireEnvName(opts.rename, '--rename') : undefined;
   const variables = parseVariables(opts.vars);
-  const passwordSupplied = opts.password !== undefined || opts.passwordFile !== undefined;
+  const maxConcurrency =
+    opts.maxConcurrency === undefined ? undefined : parseMaxConcurrency(opts.maxConcurrency);
   if (
-    opts.clearCredentials &&
-    (opts.username !== undefined || opts.password !== undefined || opts.passwordFile !== undefined)
+    url === undefined &&
+    rename === undefined &&
+    variables === undefined &&
+    maxConcurrency === undefined &&
+    apiAuthFlagNames(opts).length === 0
   ) {
     throw localValidationError(
-      '--clear-credentials excludes --username, --password and --password-file.',
-    );
-  }
-  const mutable = {
-    url: url !== undefined,
-    username: opts.username !== undefined,
-    password: passwordSupplied,
-    rename: rename !== undefined,
-    clearCredentials: opts.clearCredentials === true,
-    variables: variables !== undefined,
-    api: apiAuthFlagNames(opts).length > 0,
-  };
-  const present = Object.entries(mutable)
-    .filter(([, on]) => on)
-    .map(([field]) => field);
-  if (present.length === 0) {
-    throw localValidationError(
-      'At least one mutable flag is required: --url, --username, ' +
-        '--password / --password-file, --clear-credentials, --rename, --var, ' +
+      'At least one mutable flag is required: --url, --rename, --var, --max-concurrency, ' +
         '--auth, --credential / --credential-file, --header / --header-file, or --auto-auth-file.',
     );
   }
-  assertPasswordFlagsValid(opts);
   assertApiAuthFlagsValid(opts, false);
 
   const client = makeClient(opts, deps);
@@ -1115,61 +1100,44 @@ export async function runEnvUpdate(
     deadPortWarning = await storedLocalTargetWarning(localTarget, deps.localPortProbeDeps);
   }
 
-  const password = resolvePassword(opts);
   const body: Record<string, unknown> = {};
   if (url !== undefined) body.url = url;
   if (localTarget) body.originMode = 'local';
-  if (opts.username !== undefined) body.username = opts.username;
-  if (password !== undefined) body.password = password;
   if (rename !== undefined) body.rename = rename;
-  if (opts.clearCredentials) body.clearCredentials = true;
   if (variables !== undefined) body.variables = variables;
+  if (maxConcurrency !== undefined) body.maxConcurrency = maxConcurrency;
   Object.assign(body, resolveApiAuthBody(opts));
 
-  if (variables !== undefined || opts.clearCredentials) {
-    await assertEnvironmentWriteSupport(
-      client,
-      opts.projectId,
-      name,
-      [opts.clearCredentials ? '--clear-credentials' : '', variables !== undefined ? '--var' : '']
-        .filter(Boolean)
-        .join(' / '),
-    );
-  }
-  const res = environmentsWithSignIn(
-    await client.patch<CliProjectEnvUpdateResponse>(envPath(opts.projectId, name), { body }),
-  );
-  confirmRequestedEffects(
-    res.environment,
-    { clearCredentials: opts.clearCredentials, variables },
-    url !== undefined,
-    undefined,
-    {
-      projectId: opts.projectId,
-      name: res.environment?.name ?? name,
-      passwordSupplied: password !== undefined,
-      appliedFields: [
-        rename !== undefined && res.environment?.name === rename ? '--rename' : '',
-        url !== undefined && res.environment?.url === url ? '--url' : '',
-        opts.username !== undefined && res.environment?.signIn.username === opts.username
-          ? '--username'
-          : '',
-        opts.clearCredentials && res.environment?.signIn.username === null
-          ? '--clear-credentials'
-          : '',
-      ].filter(Boolean),
-    },
-  );
+  if (maxConcurrency !== undefined) await assertMaxConcurrencySupport(client, opts.projectId);
+  if (variables !== undefined)
+    await assertEnvironmentWriteSupport(client, opts.projectId, name, '--var');
+  const res = await client.patch<CliProjectEnvUpdateResponse>(envPath(opts.projectId, name), {
+    body,
+  });
+  confirmRequestedEffects(res.environment, { variables }, url !== undefined, undefined, {
+    projectId: opts.projectId,
+    name: res.environment?.name ?? name,
+    appliedFields: [
+      rename !== undefined && res.environment?.name === rename ? '--rename' : '',
+      url !== undefined && res.environment?.url === url ? '--url' : '',
+    ].filter(Boolean),
+  });
   if (apiAuthFlagNames(opts).length > 0 && res.environment?.api === undefined) {
     throw apiAuthNotApplied(res.environment?.name ?? name, false);
   }
+  if (maxConcurrency !== undefined && res.environment?.maxConcurrency !== maxConcurrency)
+    throw maxConcurrencyNotApplied(res.environment?.name ?? name);
   out.print(envForPrint(res), data =>
     renderEnvText((data as CliProjectEnvUpdateResponse).environment),
   );
   if (opts.output === 'text') warnIfSignInFailed(res.environment, body, stderr);
-  if (opts.output === 'text' && url !== undefined && res.environment.signIn.mode === 'manual')
+  // A saved login belongs to the address it was made on.
+  const savedLogins = (res.environment?.accounts ?? [])
+    .filter(account => account.signIn === 'manual')
+    .map(account => terminalSafeLine(account.name));
+  if (opts.output === 'text' && url !== undefined && savedLogins.length > 0)
     stderr(
-      `This environment signs in with an SSO session captured on its previous address; if the site changed, log in again ${inPortal(res.environment, 'Log in')}.`,
+      `A saved login (${savedLogins.join(', ')}) was made on the previous address; if the site changed, log in again ${inPortal(res.environment, 'Log in')}.`,
     );
   if (opts.output === 'text' && localTarget) stderr(LOCAL_ENVIRONMENT_HINT);
   // In every output mode: an agent reading JSON needs it as much as a person.
@@ -1248,10 +1216,9 @@ export async function runEnvSetDefault(
   const name = requireEnvName(opts.name, '<name>');
 
   const client = makeClient(opts, deps);
-  const res = environmentsWithSignIn(
-    await client.post<CliProjectEnvUpdateResponse>(`${envPath(opts.projectId, name)}/default`, {
-      body: {},
-    }),
+  const res = await client.post<CliProjectEnvUpdateResponse>(
+    `${envPath(opts.projectId, name)}/default`,
+    { body: {} },
   );
   out.print(envForPrint(res), data =>
     renderEnvText((data as CliProjectEnvUpdateResponse).environment),
@@ -1271,14 +1238,9 @@ interface EnvProjectFlagOpts {
 interface EnvCreateFlagOpts extends EnvProjectFlagOpts {
   name?: string;
   url?: string;
-  username?: string;
-  password?: string;
-  passwordFile?: string;
   var?: string[];
   setDefault?: boolean;
-  signIn?: string;
-  otpChannel?: string[];
-  sessionTtl?: string;
+  maxConcurrency?: string;
   auth?: string;
   credential?: string;
   credentialFile?: string;
@@ -1289,12 +1251,9 @@ interface EnvCreateFlagOpts extends EnvProjectFlagOpts {
 
 interface EnvUpdateFlagOpts extends ApiAuthFlags, EnvProjectFlagOpts {
   url?: string;
-  username?: string;
-  password?: string;
-  passwordFile?: string;
-  clearCredentials?: boolean;
   var?: string[];
   rename?: string;
+  maxConcurrency?: string;
 }
 
 interface EnvDeleteFlagOpts extends EnvProjectFlagOpts {
@@ -1349,25 +1308,24 @@ const UPDATE_EXIT_CODE_NOTE =
   '  3  auth error\n' +
   '  4  project (or environment) not found\n' +
   '  5  validation error\n' +
-  '  6  conflict (name already exists) / precondition (credentials or a local address on an SSO or OTP environment; change its sign-in in the Portal)';
+  '  6  conflict (name already exists) / precondition (a local address on an environment with a saved login or a one-time-code account)';
 const CREATE_EXIT_CODE_NOTE =
   '\nExit codes:\n' +
   '  0  success\n' +
   '  3  auth error\n' +
   '  4  project not found\n' +
   '  5  validation error\n' +
-  '  6  conflict (name already exists) / precondition (OTP or SSO on a local environment)' +
-  '\n  7  unsupported (OTP/SSO in BYOC)' +
+  '  6  conflict (name already exists)' +
   '\n  10 service unavailable' +
   '\n  11 rate limited' +
-  '\n  13 SSO feature gated' +
+  '\n  13 feature gated (--auto-auth-file needs a plan with advanced environment settings)' +
   '\n  14 client too old';
 
 export function createProjectEnvCommand(deps: ProjectDeps = {}): Command {
   const env = new Command('env')
     .summary("Manage a project's environments")
     .description(
-      "Manage a project's environments — named URL + test-account bundles that `run --env <name>` selects",
+      "Manage a project's environments — the named addresses that `run --env <name>` selects. Who a test signs in as is `project account`",
     )
     .addHelpText(
       'after',
@@ -1378,7 +1336,10 @@ export function createProjectEnvCommand(deps: ProjectDeps = {}): Command {
   env
     .command('list')
     .summary("List a project's environments")
-    .description("List a project's environments (name, default, URL, auth)." + LIST_EXIT_CODE_NOTE)
+    .description(
+      "List a project's environments: name, default, URL, and the accounts each has (a backend project: its API sign-in)." +
+        LIST_EXIT_CODE_NOTE,
+    )
     .allowExcessArguments(false)
     .option('--project <id>', PROJECT_OPTION_HELP)
     .addHelpText('after', GLOBAL_OPTS_HINT)
@@ -1391,7 +1352,10 @@ export function createProjectEnvCommand(deps: ProjectDeps = {}): Command {
   env
     .command('get <name>')
     .summary('Get one environment by name')
-    .description('Get one environment by name, including its login settings.' + GET_EXIT_CODE_NOTE)
+    .description(
+      'Get one environment by name, with its accounts (a backend project: its API sign-in).' +
+        GET_EXIT_CODE_NOTE,
+    )
     .allowExcessArguments(false)
     .option('--project <id>', PROJECT_OPTION_HELP)
     .addHelpText('after', GLOBAL_OPTS_HINT)
@@ -1405,7 +1369,8 @@ export function createProjectEnvCommand(deps: ProjectDeps = {}): Command {
     .command('create')
     .summary('Create an environment')
     .description(
-      'Create an environment (--name and --url are required; a loopback http URL with a port names an app on this machine).' +
+      'Create an environment (--name and --url are required; a loopback http URL with a port names an app on this machine).\n' +
+        'A frontend environment starts with no account; add one with `project account create`.' +
         CREATE_EXIT_CODE_NOTE,
     )
     .allowExcessArguments(false)
@@ -1415,27 +1380,11 @@ export function createProjectEnvCommand(deps: ProjectDeps = {}): Command {
       '--url <url>',
       'address runs open (public http/https, or a loopback http origin with an explicit port)',
     )
-    .option('--username <user>', 'test-account username the browser logs in with')
-    .option('--password <pw>', 'test-account password (prefer --password-file, exclusive)')
-    .option('--password-file <path>', 'read the password from a file instead of the command line')
     .option(
       '--var <KEY=VALUE>',
       'set a custom variable (repeatable; max 50, 4096 bytes each, key [A-Za-z_][A-Za-z0-9_]*, reserved names like url/username/password rejected); shown in plain text by `env get`, not for secrets',
       collectVar,
       [],
-    )
-    .option(
-      '--sign-in <mode>',
-      'public, account, otp, or manual (aliases: none, credentials, sso). manual: log in once in the Portal, runs reuse that session (not signed in until then). otp and manual: not for local environments',
-    )
-    .option(
-      '--otp-channel <email,sms>',
-      'OTP channels: email and/or sms; repeat or comma-separate (default: email)',
-      (value: string, previous: string[] = []) => [...previous, value],
-    )
-    .option(
-      '--session-ttl <seconds|never>',
-      'SSO session reuse lifetime: 1–2592000 seconds or never (manual only)',
     )
     .option(
       '--auth <type>',
@@ -1459,6 +1408,10 @@ export function createProjectEnvCommand(deps: ProjectDeps = {}): Command {
       '--auto-auth-file <path>',
       'backend projects: JSON sign-in that refreshes the credential; replaces a static one (see below)',
     )
+    .option(
+      '--max-concurrency <n>',
+      'the most frontend tests in flight at once on this environment, across runs (1-100; 1-5 on a local environment, whose tests run through a tunnel)',
+    )
     .option('--set-default', "make this the project's default environment", false)
     .addHelpText('after', API_AUTH_HELP)
     .addHelpText('after', GLOBAL_OPTS_HINT)
@@ -1471,13 +1424,8 @@ export function createProjectEnvCommand(deps: ProjectDeps = {}): Command {
           projectId,
           name: cmdOpts.name,
           url: cmdOpts.url,
-          username: cmdOpts.username,
-          password: cmdOpts.password,
-          passwordFile: cmdOpts.passwordFile,
           vars: cmdOpts.var,
-          signIn: cmdOpts.signIn,
-          otpChannel: cmdOpts.otpChannel,
-          sessionTtl: cmdOpts.sessionTtl,
+          maxConcurrency: cmdOpts.maxConcurrency,
           auth: cmdOpts.auth,
           credential: cmdOpts.credential,
           credentialFile: cmdOpts.credentialFile,
@@ -1494,7 +1442,7 @@ export function createProjectEnvCommand(deps: ProjectDeps = {}): Command {
     .command('update <name>')
     .summary('Change an environment')
     .description(
-      "Change an environment's URL, credentials, custom variables, name or (backend projects) API sign-in; a frontend sign-in mode changes in the Portal." +
+      "Change an environment's URL, custom variables, name or (backend projects) API sign-in. A frontend project's accounts change with `project account`." +
         UPDATE_EXIT_CODE_NOTE,
     )
     .allowExcessArguments(false)
@@ -1503,10 +1451,6 @@ export function createProjectEnvCommand(deps: ProjectDeps = {}): Command {
       '--url <url>',
       'new address runs open (public http/https, or a loopback http origin with an explicit port)',
     )
-    .option('--username <user>', 'new test-account username')
-    .option('--password <pw>', 'new test-account password (prefer --password-file, exclusive)')
-    .option('--password-file <path>', 'read the new password from a file')
-    .option('--clear-credentials', 'remove stored username and password; disable account login')
     .option(
       '--var <KEY=VALUE>',
       'merge a custom variable (repeatable; max 50, 4096 bytes each, key [A-Za-z_][A-Za-z0-9_]*, reserved names like url/username/password rejected); shown in plain text by `env get`, not for secrets',
@@ -1539,6 +1483,10 @@ export function createProjectEnvCommand(deps: ProjectDeps = {}): Command {
       '--auto-auth-file <path>',
       'backend projects: JSON sign-in that refreshes the credential; replaces a static one (see below)',
     )
+    .option(
+      '--max-concurrency <n>',
+      'the most frontend tests in flight at once on this environment, across runs (1-100; 1-5 on a local environment, whose tests run through a tunnel)',
+    )
     .addHelpText('after', API_AUTH_HELP)
     .addHelpText('after', GLOBAL_OPTS_HINT)
     .action(async (name: string, cmdOpts: EnvUpdateFlagOpts, command: Command) => {
@@ -1550,12 +1498,9 @@ export function createProjectEnvCommand(deps: ProjectDeps = {}): Command {
           projectId,
           name,
           url: cmdOpts.url,
-          username: cmdOpts.username,
-          password: cmdOpts.password,
-          passwordFile: cmdOpts.passwordFile,
-          clearCredentials: cmdOpts.clearCredentials,
           vars: cmdOpts.var,
           rename: cmdOpts.rename,
+          maxConcurrency: cmdOpts.maxConcurrency,
           auth: cmdOpts.auth,
           credential: cmdOpts.credential,
           credentialFile: cmdOpts.credentialFile,

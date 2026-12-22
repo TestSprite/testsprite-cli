@@ -19,7 +19,7 @@ const waitOptions = {
   runIds: ['run-1'],
   timeoutSeconds: 30,
 };
-const options = { ...waitOptions, maxConcurrency: 2 };
+const options = waitOptions;
 function harness(answer: (path: URL, init?: RequestInit) => Response | Promise<Response>) {
   const calls: string[] = [];
   const stdout: string[] = [];
@@ -221,7 +221,7 @@ describe('project launch command contract', () => {
       },
       h.deps,
     );
-    expect(bodies).toEqual([{ testIds: ids, maxConcurrency: 2 }]);
+    expect(bodies).toEqual([{ testIds: ids }]);
     expect(JSON.parse(h.stdout.join('')).runs[0]).toMatchObject({ runId: 'run-1', total: 60 });
     expect(JSON.parse(h.stdout.join('')).accepted).toBeUndefined();
   });
@@ -244,7 +244,7 @@ describe('project launch membership and errors', () => {
   it('lets the server select an unfiltered project without enumerating tests', async () => {
     const h = harness((url, init) => {
       if (init?.method === 'POST') {
-        expect(JSON.parse(String(init.body))).toEqual({ maxConcurrency: 2 });
+        expect(JSON.parse(String(init.body))).toEqual({});
         return json(launch());
       }
       expect(url.pathname).toBe('/api/cli/v1/projects/p1/env');

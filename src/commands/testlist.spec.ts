@@ -501,7 +501,7 @@ describe('testlist commands', () => {
   });
 });
 
-const runBase = { ...base, listId: 'list-1', wait: false, timeoutSeconds: 60, maxConcurrency: 10 };
+const runBase = { ...base, listId: 'list-1', wait: false, timeoutSeconds: 60 };
 const RUN_ACCEPTED = {
   accepted: [
     {
@@ -593,7 +593,6 @@ describe('native test-list run contracts', () => {
       expect(post).toHaveLength(1);
       expect(JSON.parse(String(post[0]!.init.body))).toEqual({
         testIds: ['case-a'],
-        maxConcurrency: 10,
       });
       expect(h.stdout.join('\n')).toContain('result-a');
       expect(h.stdout.join('\n')).toContain('exec-list');

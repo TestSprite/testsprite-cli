@@ -24,12 +24,9 @@
  * repository names — `errorCode` is a stable machine code, never the human
  * message, and the CI repository is reduced to a salted, truncated hash so
  * runs from one repo can be grouped without the slug ever leaving the runner.
- * Flag-derived values are limited to bounded numeric controls:
- * `timeoutSeconds` is the operator's timeout (not a URL or free text) and
- * distinguishes a wait deadline from a slow backend; `localConcurrencyLimit`
- * is the requested integer 1–15 cap for each local execution and lets local
- * outcomes be grouped by the requested server limit. The CLI
- * does not estimate a server-side peak from client dispatches.
+ * The one flag-derived value is a bounded numeric control: `timeoutSeconds`
+ * is the operator's timeout (not a URL or free text) and distinguishes a wait
+ * deadline from a slow backend.
  *
  * `errorOrigin` ('client' | 'server') and `timeoutSeconds` are sent by this
  * revision of the CLI. The telemetry endpoint validates against an allowlist
@@ -237,8 +234,6 @@ export interface TelemetryExtras {
   failed?: number;
   blocked?: number;
   timedOut?: number;
-  /** The requested server cap (1–15) for each local execution. */
-  localConcurrencyLimit?: number;
   /** The most frequent conflict reason of the batch. */
   conflictReason?: TelemetryConflictReason;
   /** `ci init` facts. */
@@ -310,7 +305,6 @@ const COUNT_KEYS = [
   'failed',
   'blocked',
   'timedOut',
-  'localConcurrencyLimit',
 ] as const;
 const BOOLEAN_KEYS = ['force', 'workflowExisted', 'local', 'reportReady'] as const;
 /** Opaque server ids the beacon accepts — a UUID, nothing free-form. */

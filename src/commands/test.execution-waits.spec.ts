@@ -122,7 +122,6 @@ describe('independent execution waits', () => {
         ...options,
         testIds: ids,
         wait: true,
-        maxConcurrency: 1,
         knownTests: new Map(ids.map(id => [id, { projectId: 'p1', type: 'frontend' as const }])),
       },
       h.deps,
@@ -136,7 +135,6 @@ describe('independent execution waits', () => {
     const gate = firstReads();
     const h = harness((url, init) => {
       if (init.method === 'POST') {
-        expect(JSON.parse(String(init.body)).maxConcurrency).toBe(1);
         const projectId = url.pathname.split('/').at(-2)!;
         return json(projectRun({ runId: projectId, projectId }));
       }
@@ -149,7 +147,6 @@ describe('independent execution waits', () => {
         ...options,
         testIds: ['a', 'b'],
         wait: true,
-        maxConcurrency: 1,
         knownTests: new Map(
           ['a', 'b'].map(id => [id, { projectId: id, type: 'frontend' as const }]),
         ),
@@ -173,15 +170,11 @@ describe('independent execution waits', () => {
 
   it('starts both distinct test-list waits before either first read settles', async () => {
     const gate = firstReads();
-    const h = harness((url, init) => {
+    const h = harness(url => {
       if (url.pathname.endsWith('/results')) return gate.fetch(url.searchParams.get('run')!);
-      if (init.method === 'POST') expect(JSON.parse(String(init.body)).maxConcurrency).toBe(1);
       return listAnswer(url);
     });
-    const pending = runTestlistRun(
-      { ...options, listId: 'list-1', wait: true, maxConcurrency: 1 },
-      h.deps,
-    );
+    const pending = runTestlistRun({ ...options, listId: 'list-1', wait: true }, h.deps);
     try {
       await vi.waitFor(() => expect(gate.reads).toEqual(['a', 'b']), {
         timeout: 200,
@@ -222,10 +215,9 @@ describe('independent execution waits', () => {
         ? new Response(await response.text(), { status: 403, headers: response.headers })
         : response;
     };
-    const pending = runTestlistRun(
-      { ...options, listId: 'list-1', wait: true, maxConcurrency: 1 },
-      h.deps,
-    ).catch(error => error);
+    const pending = runTestlistRun({ ...options, listId: 'list-1', wait: true }, h.deps).catch(
+      error => error,
+    );
     try {
       await vi.waitFor(() => expect(gate.reads).toEqual(['b']), { timeout: 200, interval: 10 });
     } finally {
@@ -260,10 +252,9 @@ describe('independent execution waits', () => {
         );
       });
     });
-    const pending = runTestlistRun(
-      { ...options, listId: 'list-1', wait: true, maxConcurrency: 1 },
-      h.deps,
-    ).catch(error => error);
+    const pending = runTestlistRun({ ...options, listId: 'list-1', wait: true }, h.deps).catch(
+      error => error,
+    );
     try {
       await vi.waitFor(() => expect(reads).toEqual(['a', 'b']), { timeout: 200, interval: 10 });
     } finally {
@@ -307,16 +298,12 @@ describe('independent execution waits', () => {
         command === 'wait'
           ? runTestWait({ ...options, runIds: ['a', 'b'] }, h.deps)
           : command === 'testlist'
-            ? runTestlistRun(
-                { ...options, listId: 'list-1', wait: true, maxConcurrency: 1 },
-                h.deps,
-              )
+            ? runTestlistRun({ ...options, listId: 'list-1', wait: true }, h.deps)
             : runTestRunAll(
                 {
                   ...options,
                   testIds: ['a', 'b'],
                   wait: true,
-                  maxConcurrency: 1,
                   knownTests: new Map(
                     ['a', 'b'].map(id => [id, { projectId: id, type: 'frontend' as const }]),
                   ),
@@ -383,7 +370,6 @@ describe('independent execution waits', () => {
       const environmentTunnel: EnvironmentTunnelContext = {
         client: makeHttpClient(options, h.deps),
         clientId: 'tunnel-1',
-        maxConcurrency: 1,
         targets: new Map([
           ['a', target],
           ['b', target],
@@ -410,7 +396,7 @@ describe('independent execution waits', () => {
       const operation =
         command === 'testlist'
           ? runTestlistRun(
-              { ...options, listId: 'list-1', wait: true, maxConcurrency: 1 },
+              { ...options, listId: 'list-1', wait: true },
               { ...h.deps, environmentTunnel },
             )
           : runTestRunAll(
@@ -418,7 +404,6 @@ describe('independent execution waits', () => {
                 ...options,
                 testIds: ['a', 'b'],
                 wait: true,
-                maxConcurrency: 1,
                 knownTests: new Map(
                   ['a', 'b'].map(id => [id, { projectId: id, type: 'frontend' as const }]),
                 ),

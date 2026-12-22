@@ -631,7 +631,7 @@ describe('single root run subprocess contract', () => {
     );
     expect(result.exitCode, result.stderr).toBe(0);
     expect(launchBodies.slice(before)).toEqual([
-      { url: '/api/cli/v1/projects/project_subproc/runs', body: { maxConcurrency: 50 } },
+      { url: '/api/cli/v1/projects/project_subproc/runs', body: {} },
     ]);
   });
 
@@ -713,7 +713,7 @@ describe('single root run subprocess contract', () => {
     expect(launchBodies.slice(bodiesBefore)).toEqual([
       {
         url: '/api/cli/v1/projects/project_subproc/runs',
-        body: expect.objectContaining({ maxConcurrency: 50 }),
+        body: {},
       },
     ]);
     expect(launchBodies[bodiesBefore]!.body).not.toHaveProperty('testIds');
@@ -757,7 +757,7 @@ describe('single root run subprocess contract', () => {
     expect(launchBodies.slice(bodiesBefore)).toEqual([
       {
         url: '/api/cli/v1/testlist/list_launch_subproc/run',
-        body: { maxConcurrency: 10 },
+        body: {},
       },
     ]);
     const requests = businessRequests.slice(before);
@@ -806,7 +806,7 @@ describe('single root run subprocess contract', () => {
     expect(launchBodies.slice(bodiesBefore)).toEqual([
       {
         url: '/api/cli/v1/testlist/list_launch_subproc/run',
-        body: { testIds: ['list_case_b', 'missing_case'], maxConcurrency: 10 },
+        body: { testIds: ['list_case_b', 'missing_case'] },
       },
     ]);
     const requests = businessRequests.slice(before);
@@ -1059,7 +1059,6 @@ describe('single root run subprocess contract', () => {
     ['--testlist', 'list_subproc'],
     ['--env', 'staging'],
     ['--timeout', '17'],
-    ['--max-concurrency', '2'],
     ['--no-wait'],
   ])('rejects explicit parent launch flags %j before lifecycle dispatch', async (...options) => {
     const before = requestCount;
@@ -1609,6 +1608,23 @@ describe('--dry-run subprocess contract', () => {
   );
 
   it.each([
+    [['run', 'test_subproc'], 'run'],
+    [['ci', 'run', '--project', 'project_subproc'], 'ci run'],
+  ])(
+    '%j %s --max-concurrency is an unknown option that names the environment option',
+    async (args, path) => {
+      const before = requestCount;
+      const pointer = `\`${path} --max-concurrency\` was removed in 1.0.0; the limit of tests in flight at once belongs to the environment: testsprite project env update <name> --max-concurrency <n>`;
+      const text = await runCli([...args, '--max-concurrency', '7'], serverEnv());
+      expect(text.exitCode, text.stderr).toBe(5);
+      expect(text.stdout).toBe('');
+      expect(text.stderr).toContain(pointer);
+      expect(requestCount).toBe(before);
+    },
+    30_000,
+  );
+
+  it.each([
     [['run', 'test_subproc'], 'run', '--skip-preflight'],
     [['run', 'test_subproc'], 'run', '--no-cancel-on-interrupt'],
     [['ci', 'run', '--project', 'project_subproc'], 'ci run', '--skip-preflight'],
@@ -1760,7 +1776,7 @@ describe('the other removed commands and options say where they went', () => {
       "unknown command 'rerun'",
       /testsprite run <test-id\.\.\.>/,
     ],
-    [['project', 'sign-in', 'get', 'p_x'], "unknown command 'sign-in'", /project env create/],
+    [['project', 'sign-in', 'get', 'p_x'], "unknown command 'sign-in'", /project account create/],
     [['ci', 'doctor'], "unknown command 'doctor'", /there is no replacement/],
     [['init'], "unknown command 'init'", /testsprite setup$/],
     [
@@ -1771,7 +1787,7 @@ describe('the other removed commands and options say where they went', () => {
     [
       ['project', 'update', 'p_x', '--password=hunter2'],
       "unknown option '--password=[REDACTED]'",
-      /testsprite project env update <name> --project <project-id>/,
+      /testsprite project account update <account> --env <name>/,
     ],
     [
       ['project', 'create', '--name', 'n', '--url=https://u:hunter2@host.example/x'],

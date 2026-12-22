@@ -259,7 +259,6 @@ describe('withEnvironmentTunnel: execution ownership', () => {
       profile: 'default',
       output: 'json' as const,
       debug: false,
-      maxConcurrency: 1,
       timeoutSeconds: 30,
       ...(options.adopted ? { tunnelClientId: clientId } : {}),
     };

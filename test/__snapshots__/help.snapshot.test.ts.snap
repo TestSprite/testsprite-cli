@@ -159,8 +159,6 @@ Options:
                                    (default: "60")
   --no-execution-report            keep the job summary to the local results
                                    table; read and write no execution report
-  --max-concurrency <n>            maximum concurrent polls (1-100) (default:
-                                   "50")
   --fail-on-skipped                fail if any requested test was not run
                                    (default: warn)
   --allow-empty                    allow zero dispatched tests (default: exit
@@ -288,11 +286,72 @@ Commands:
   get <project-id>               Get a project by id
   create [options]               Create a project; add where it runs with
                                  \`project env create\`
-  update [options] <project-id>  Update a project's name or extra instructions
+  update [options] <project-id>  Rename a project; its settings are \`project
+                                 settings\`
   delete [options] <project-id>  Permanently delete a project (requires
                                  --confirm)
   env                            Manage a project's environments
+  settings                       Read and change a project's settings
+  account                        Manage the accounts tests sign in as
   help [command]                 display help for command
+"
+`;
+
+exports[`--help snapshots > project account 1`] = `
+"Usage: testsprite project account [options] [command]
+
+Manage the accounts the tests of a frontend project sign in as.
+A name is the same account on every environment; each environment stores its
+own sign-in for it. An environment with no sign-in has no account.
+
+Options:
+  -h, --help                             display help for command
+
+Commands:
+  list [options]                         List a project's accounts on every environment
+  create [options] <account>             Add an account to an environment
+  update [options] <account>             Change an account's sign-in on one environment
+  rename [options] <account> <new-name>  Rename an account on every environment
+  delete [options] <account>             Delete an account (requires --confirm)
+  help [command]                         display help for command
+"
+`;
+
+exports[`--help snapshots > project account create 1`] = `
+"Usage: testsprite project account create [options] <account>
+
+Add an account to an environment, or add one that other environments have to
+one more. The name is 1-64 lowercase letters, digits and dashes. Without
+--sign-in the account signs in with --username and --password-file.
+Exit codes:
+  0  success
+  3  auth error
+  4  project, environment or account not found
+  5  validation error
+  6  conflict, or a precondition the write needs
+
+Options:
+  --project <id>                 project id (default: TESTSPRITE_PROJECT_ID,
+                                 else the one last used in this folder)
+  --env <name>                   the environment the account signs in on
+                                 (required)
+  --sign-in <mode>               account (default), manual or otp (aliases:
+                                 credentials, sso). manual: log in once in the
+                                 Portal, runs reuse that session. otp: only for
+                                 the account that tests naming no account run
+                                 as. manual and otp: not for local environments
+  --username <user>              the username the browser signs in with
+  --password-file <path>         read the password from a file
+  --otp-channel <email,sms>      OTP channels: email and/or sms; repeat or
+                                 comma-separate (default: email)
+  --session-ttl <seconds|never>  how long a login made in the Portal is reused:
+                                 1–2592000 seconds or never (manual only)
+  --description <text>           one line on what the account is for; the agent
+                                 reads it
+  -h, --help                     display help for command
+
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
+  testsprite --help
 "
 `;
 
@@ -304,9 +363,6 @@ Create a project; add where it runs with \`project env create\`
 Options:
   --type <frontend|backend>  project type (required)
   --name <name>              project name (required)
-  --instruction <text>       extra instructions: facts and rules the agent
-                             keeps in mind when it explores the app, writes
-                             tests or runs them
   -h, --help                 display help for command
 
 Global options (--output, --profile, --request-timeout, --verbose, --debug):
@@ -318,61 +374,48 @@ exports[`--help snapshots > project env create 1`] = `
 "Usage: testsprite project env create [options]
 
 Create an environment (--name and --url are required; a loopback http URL with a port names an app on this machine).
+A frontend environment starts with no account; add one with \`project account create\`.
 Exit codes:
   0  success
   3  auth error
   4  project not found
   5  validation error
-  6  conflict (name already exists) / precondition (OTP or SSO on a local environment)
-  7  unsupported (OTP/SSO in BYOC)
+  6  conflict (name already exists)
   10 service unavailable
   11 rate limited
-  13 SSO feature gated
+  13 feature gated (--auto-auth-file needs a plan with advanced environment settings)
   14 client too old
 
 Options:
-  --project <id>                 project id (default: TESTSPRITE_PROJECT_ID,
-                                 else the one last used in this folder)
-  --name <name>                  environment name, unique within the project
-                                 (required)
-  --url <url>                    address runs open (public http/https, or a
-                                 loopback http origin with an explicit port)
-  --username <user>              test-account username the browser logs in with
-  --password <pw>                test-account password (prefer --password-file,
-                                 exclusive)
-  --password-file <path>         read the password from a file instead of the
-                                 command line
-  --var <KEY=VALUE>              set a custom variable (repeatable; max 50,
-                                 4096 bytes each, key [A-Za-z_][A-Za-z0-9_]*,
-                                 reserved names like url/username/password
-                                 rejected); shown in plain text by \`env get\`,
-                                 not for secrets (default: [])
-  --sign-in <mode>               public, account, otp, or manual (aliases:
-                                 none, credentials, sso). manual: log in once
-                                 in the Portal, runs reuse that session (not
-                                 signed in until then). otp and manual: not for
-                                 local environments
-  --otp-channel <email,sms>      OTP channels: email and/or sms; repeat or
-                                 comma-separate (default: email)
-  --session-ttl <seconds|never>  SSO session reuse lifetime: 1–2592000 seconds
-                                 or never (manual only)
-  --auth <type>                  backend projects: how runs sign in to the API
-                                 — none, bearer, basic or apikey; replaces a
-                                 sign-in
-  --credential <value>           backend projects: static credential value
-                                 (prefer --credential-file, exclusive)
-  --credential-file <path>       backend projects: read the static credential
-                                 from a file
-  --header <"Name: value">       backend projects: an extra request header
-                                 (repeatable; replaces the stored set)
-  --header-file <path>           backend projects: extra request headers, one
-                                 "Name: value" per line (for secret values)
-  --auto-auth-file <path>        backend projects: JSON sign-in that refreshes
-                                 the credential; replaces a static one (see
-                                 below)
-  --set-default                  make this the project's default environment
-                                 (default: false)
-  -h, --help                     display help for command
+  --project <id>            project id (default: TESTSPRITE_PROJECT_ID, else
+                            the one last used in this folder)
+  --name <name>             environment name, unique within the project
+                            (required)
+  --url <url>               address runs open (public http/https, or a loopback
+                            http origin with an explicit port)
+  --var <KEY=VALUE>         set a custom variable (repeatable; max 50, 4096
+                            bytes each, key [A-Za-z_][A-Za-z0-9_]*, reserved
+                            names like url/username/password rejected); shown
+                            in plain text by \`env get\`, not for secrets
+                            (default: [])
+  --auth <type>             backend projects: how runs sign in to the API —
+                            none, bearer, basic or apikey; replaces a sign-in
+  --credential <value>      backend projects: static credential value (prefer
+                            --credential-file, exclusive)
+  --credential-file <path>  backend projects: read the static credential from a
+                            file
+  --header <"Name: value">  backend projects: an extra request header
+                            (repeatable; replaces the stored set)
+  --header-file <path>      backend projects: extra request headers, one "Name:
+                            value" per line (for secret values)
+  --auto-auth-file <path>   backend projects: JSON sign-in that refreshes the
+                            credential; replaces a static one (see below)
+  --max-concurrency <n>     the most frontend tests in flight at once on this
+                            environment, across runs (1-100; 1-5 on a local
+                            environment, whose tests run through a tunnel)
+  --set-default             make this the project's default environment
+                            (default: false)
+  -h, --help                display help for command
 
 API sign-in (backend projects): what runs sign in to the API with, kept on the environment as the
 project's agent reads it. --auth none|bearer|basic|apikey with --credential-file; --header "Name: value"
@@ -398,25 +441,19 @@ Global options (--output, --profile, --request-timeout, --verbose, --debug):
 exports[`--help snapshots > project env update 1`] = `
 "Usage: testsprite project env update [options] <name>
 
-Change an environment's URL, credentials, custom variables, name or (backend projects) API sign-in; a frontend sign-in mode changes in the Portal.
+Change an environment's URL, custom variables, name or (backend projects) API sign-in. A frontend project's accounts change with \`project account\`.
 Exit codes:
   0  success
   3  auth error
   4  project (or environment) not found
   5  validation error
-  6  conflict (name already exists) / precondition (credentials or a local address on an SSO or OTP environment; change its sign-in in the Portal)
+  6  conflict (name already exists) / precondition (a local address on an environment with a saved login or a one-time-code account)
 
 Options:
   --project <id>            project id (default: TESTSPRITE_PROJECT_ID, else
                             the one last used in this folder)
   --url <url>               new address runs open (public http/https, or a
                             loopback http origin with an explicit port)
-  --username <user>         new test-account username
-  --password <pw>           new test-account password (prefer --password-file,
-                            exclusive)
-  --password-file <path>    read the new password from a file
-  --clear-credentials       remove stored username and password; disable
-                            account login
   --var <KEY=VALUE>         merge a custom variable (repeatable; max 50, 4096
                             bytes each, key [A-Za-z_][A-Za-z0-9_]*, reserved
                             names like url/username/password rejected); shown
@@ -436,6 +473,9 @@ Options:
                             value" per line (for secret values)
   --auto-auth-file <path>   backend projects: JSON sign-in that refreshes the
                             credential; replaces a static one (see below)
+  --max-concurrency <n>     the most frontend tests in flight at once on this
+                            environment, across runs (1-100; 1-5 on a local
+                            environment, whose tests run through a tunnel)
   -h, --help                display help for command
 
 API sign-in (backend projects): what runs sign in to the API with, kept on the environment as the
@@ -503,16 +543,62 @@ Global options (--output, --profile, --request-timeout, --verbose, --debug):
 "
 `;
 
+exports[`--help snapshots > project settings 1`] = `
+"Usage: testsprite project settings [options] [command]
+
+Read and change a project's settings: what holds for every run of the project
+and for its agent.
+The settings are instruction, login-once, device. login-once and device apply
+to frontend projects.
+An environment's URL, accounts and sign-in are \`project env\`.
+
+Options:
+  -h, --help                display help for command
+
+Commands:
+  get [options] [key]       Show a project's settings, or one of them
+  set [options]             Change one or more settings
+  unset [options] <key...>  Put settings back to their defaults
+  help [command]            display help for command
+"
+`;
+
+exports[`--help snapshots > project settings set 1`] = `
+"Usage: testsprite project settings set [options]
+
+Change one or more settings. A setting whose option is not given keeps its
+value.
+Go back to a default with \`project settings unset <key>\`.
+
+Options:
+  --project <id>             project id (default: TESTSPRITE_PROJECT_ID, else
+                             the one last used in this folder)
+  --instruction <text>       facts and rules the agent keeps in mind when it
+                             explores the app, writes tests or runs them;
+                             replaces the current text
+  --instruction-file <path>  read the instructions from a file (exclusive with
+                             --instruction)
+  --login-once <on|off>      sign in once at the start of each run and share
+                             that session across its tests
+  --device <device>          the device every run and exploration uses: a
+                             desktop window as <width>x<height>, or a phone or
+                             tablet by name (e.g. iphone-16); larger sizes cost
+                             more credits per run
+  -h, --help                 display help for command
+
+Global options (--output, --profile, --request-timeout, --verbose, --debug):
+  testsprite --help
+"
+`;
+
 exports[`--help snapshots > project update 1`] = `
 "Usage: testsprite project update [options] <project-id>
 
-Update a project's name or extra instructions
+Rename a project; its settings are \`project settings\`
 
 Options:
-  --name <name>         new project name
-  --instruction <text>  replace the current instructions (read them with
-                        project get)
-  -h, --help            display help for command
+  --name <name>  new project name
+  -h, --help     display help for command
 
 Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help
@@ -741,10 +827,6 @@ Options:
   --filter <substr>           with a project run: only run tests whose name
                               contains this non-empty substring
                               (case-insensitive); omit to run every test
-  --max-concurrency <n>       project/multiple IDs server limit; with a tunnel:
-                              1-15, default 5; without a tunnel: 1-100, default
-                              50; single-test adapter default 5; saved lists:
-                              1-50/default 10, or tunnel 1-10/default 5
   --report <format>           with a --wait batch (project, several IDs or
                               saved list): write a JUnit XML sidecar report
                               after polling (accepted: junit)
@@ -785,7 +867,7 @@ Examples:
   testsprite run wait <run-id...> --timeout 600         resume without starting a new run
   testsprite run cancel <run-id...>                    cancel whole executions
 
-List mode: concurrency defaults to 10 (1-50), or 5 through a tunnel (1-10); timeout defaults to 600 even through a tunnel.
+List mode: timeout defaults to 600 even through a tunnel.
 List environments come from saved project mappings; --env and other project-only launch flags are refused.
 
 Queueing and limits:
@@ -794,7 +876,8 @@ Queueing and limits:
   - In-flight test cases appear as held references; --wait verifies compatibility
     before joining only those results. Other cases remain skipped or conflict.
   - Server rate limits retain their error details and Retry-After policy.
-  - --max-concurrency is a server limit per execution, never a shared client budget.
+  - A run uses its environment's limit of tests in flight at once
+    (testsprite project env update <name> --max-concurrency <n>); a tunnel runs at most 5.
 
 Global options (--output, --profile, --request-timeout, --verbose, --debug):
   testsprite --help

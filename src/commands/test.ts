@@ -154,6 +154,11 @@ export interface CliTest {
   steps?: CliPlanStep[] | null;
   /** Frontend-only timeout applied to every step; omitted when unset and on backend tests. */
   stepTimeoutMs?: number | null;
+  /**
+   * Frontend cases: the account the test signs in as, by name, or `none` when
+   * it starts signed out. Null when it names none, and on backend cases.
+   */
+  account?: string | null;
   /** Backend-only dependency declarations that drive wave ordering. */
   produces?: string[] | null;
   consumes?: string[] | null;
@@ -506,10 +511,6 @@ async function resolveTestProjects(
   return resolved;
 }
 
-/** Default server dispatch limit per project execution without a tunnel. */
-export const DEFAULT_BATCH_RUN_CONCURRENCY = 50;
-/** Hard upper bound for the server execution cap. */
-export const MAX_BATCH_CONCURRENCY = 100;
 /**
  * Sleep that a termination signal cuts short by rejecting with the signal's
  * `InterruptError`, so the caller's existing catch owns the detach UX.
@@ -782,7 +783,6 @@ export async function runTestRun(
     {
       ...opts,
       testIds: [opts.testId],
-      maxConcurrency: 5,
       single: true,
       knownTests: opts.knownTest ? new Map([[opts.testId, opts.knownTest]]) : undefined,
     },
@@ -1103,7 +1103,6 @@ export interface RunTestRunAllOptions extends CommonOptions {
   environmentResolutionComplete?: boolean;
   timeoutIsDefault?: boolean;
   noWait?: boolean;
-  concurrencyIsDefault?: boolean;
   /** projectId to run all tests in; may be resolved from --project or TESTSPRITE_PROJECT_ID. */
   projectId?: string;
   /** --filter <substr>: only run tests whose name contains this substring (case-insensitive). */
@@ -1112,8 +1111,6 @@ export interface RunTestRunAllOptions extends CommonOptions {
   wait: boolean;
   /** Polling / overall deadline in seconds. Default 600, max 3600. */
   timeoutSeconds: number;
-  /** --max-concurrency: server dispatch limit per project execution. */
-  maxConcurrency: number;
   /** Internal CI policy. The public `ci run` entry point always enables wait. */
   ci?: {
     failOnSkipped?: boolean;
@@ -1537,12 +1534,6 @@ export async function runTestRunAll(
     throw localValidationError('wait', '--gh-output and --summary-file require --wait');
   const stderr = terminalSafeWriter(deps.stderr);
   const shutdown = shutdownOf(deps);
-  if (
-    !Number.isInteger(opts.maxConcurrency) ||
-    opts.maxConcurrency < 1 ||
-    opts.maxConcurrency > 100
-  )
-    throw localValidationError('max-concurrency', 'must be an integer between 1 and 100');
   if (opts.targetUrl && parseLoopbackTargetUrl(opts.targetUrl)) refuseCiLoopbackTarget(deps, opts);
   const client = makeClient({ ...opts, requestTimeoutMs: resolveWaitRequestTimeoutMs(opts) }, deps);
   let ids = opts.testIds ? [...new Set(opts.testIds)] : undefined;
@@ -1808,7 +1799,6 @@ export async function runTestRunAll(
     };
   };
   if (opts.dryRun) {
-    if (targets.size) tunnelRunConcurrency(opts);
     const entries: RunPreview['projects'] = [];
     for (const [projectId, selection] of projects) {
       const tunnel = targets.has(projectId);
@@ -1860,9 +1850,6 @@ export async function runTestRunAll(
     return {
       ...selectionFor(projectId, selection),
       ...(target && tunnel ? { tunnelClientId: tunnel.clientId } : {}),
-      maxConcurrency: target
-        ? (tunnel?.maxConcurrency ?? tunnelRunConcurrency(opts))
-        : opts.maxConcurrency,
       ...(opts.githubTrigger ? { githubTrigger: opts.githubTrigger } : {}),
     };
   };
@@ -2016,10 +2003,7 @@ export async function runTestRunAll(
                   environment !== undefined &&
                   launched.environment?.name !== environment
                 ? 'environment'
-                : launched.maxConcurrency !== undefined &&
-                    launched.maxConcurrency > body.maxConcurrency!
-                  ? 'maxConcurrency'
-                  : undefined;
+                : undefined;
         if (unconfirmed) {
           if (opts.ci) recordTelemetryExtras({ ciRunOutcome: 'refused_admission' });
           throw new ApiError({
@@ -2317,13 +2301,7 @@ export async function runTestRunAll(
     return launchOutput;
   };
   return targets.size && !deps.environmentTunnel
-    ? withEnvironmentTunnel(
-        { ...opts, maxConcurrency: tunnelRunConcurrency(opts) },
-        deps,
-        [...targets.values()],
-        'run',
-        execute,
-      )
+    ? withEnvironmentTunnel(opts, deps, [...targets.values()], 'run', execute)
     : execute(deps.environmentTunnel);
 }
 
@@ -2331,7 +2309,6 @@ interface RunTestRunLocalBatchOptions extends CommonOptions {
   dryRun?: boolean;
   wait?: boolean;
   noWait?: boolean;
-  concurrencyIsDefault?: boolean;
   resolvedTarget?: ResolvedRunTarget;
   testIds: string[];
   all: boolean;
@@ -2339,11 +2316,6 @@ interface RunTestRunLocalBatchOptions extends CommonOptions {
   nameFilter?: string;
   tunnelClientId?: string;
   timeoutSeconds: number;
-  /**
-   * Per-execution server dispatch cap, including executions using a tunnel.
-   * The client groups by project and never divides this into pacing shares.
-   */
-  maxConcurrency: number;
   report?: JUnitReportFormat;
   reportFile?: string;
   reportSuiteName?: string;
@@ -2355,31 +2327,6 @@ interface RunTestRunLocalBatchOptions extends CommonOptions {
   skipDependencies?: boolean;
   /** `--timeout` was not given: a batch run that needs no tunnel uses the ordinary default. */
   timeoutIsDefault?: boolean;
-}
-
-/** Default server dispatch limit for each execution using the tunnel. */
-const DEFAULT_TUNNEL_RUN_CONCURRENCY = 5;
-/** The server never runs more tests of one run through a tunnel at once. */
-const MAX_TUNNEL_RUN_CONCURRENCY = 15;
-
-/** The server cap per tunnel execution: the default, or --max-concurrency within 1..15. */
-function tunnelRunConcurrency(opts: {
-  maxConcurrency: number;
-  concurrencyIsDefault?: boolean;
-}): number {
-  if (opts.concurrencyIsDefault) return DEFAULT_TUNNEL_RUN_CONCURRENCY;
-  if (
-    !Number.isInteger(opts.maxConcurrency) ||
-    opts.maxConcurrency < 1 ||
-    opts.maxConcurrency > MAX_TUNNEL_RUN_CONCURRENCY
-  ) {
-    throw localValidationError(
-      'max-concurrency',
-      `with a tunnel, --max-concurrency must be between 1 and ${MAX_TUNNEL_RUN_CONCURRENCY} ` +
-        `(how many tests run at once in each execution through the tunnel; the default is ${DEFAULT_TUNNEL_RUN_CONCURRENCY})`,
-    );
-  }
-  return opts.maxConcurrency;
 }
 
 /** Several selected projects share one tunnel; each execution is paced by the server. */
@@ -2527,10 +2474,6 @@ export function createRunCommand(deps: TestDeps = {}): Command {
       'with a project run: only run tests whose name contains this non-empty substring (case-insensitive); omit to run every test',
     )
     .option(
-      '--max-concurrency <n>',
-      `project/multiple IDs server limit; with a tunnel: 1-${MAX_TUNNEL_RUN_CONCURRENCY}, default ${DEFAULT_TUNNEL_RUN_CONCURRENCY}; without a tunnel: 1-100, default ${DEFAULT_BATCH_RUN_CONCURRENCY}; single-test adapter default 5; saved lists: 1-50/default 10, or tunnel 1-10/default 5`,
-    )
-    .option(
       '--report <format>',
       'with a --wait batch (project, several IDs or saved list): write a JUnit XML sidecar report after polling (accepted: junit)',
     )
@@ -2568,7 +2511,7 @@ export function createRunCommand(deps: TestDeps = {}): Command {
         '  testsprite run <id> <id> --testlist <list-id> --wait   selected saved list cases\n' +
         '  testsprite run wait <run-id...> --timeout 600         resume without starting a new run\n' +
         '  testsprite run cancel <run-id...>                    cancel whole executions\n' +
-        '\nList mode: concurrency defaults to 10 (1-50), or 5 through a tunnel (1-10); timeout defaults to 600 even through a tunnel.\n' +
+        '\nList mode: timeout defaults to 600 even through a tunnel.\n' +
         'List environments come from saved project mappings; --env and other project-only launch flags are refused.\n' +
         '\nQueueing and limits:\n' +
         '  - Each request starts one run; its results show queued until they start,\n' +
@@ -2576,7 +2519,8 @@ export function createRunCommand(deps: TestDeps = {}): Command {
         '  - In-flight test cases appear as held references; --wait verifies compatibility\n' +
         '    before joining only those results. Other cases remain skipped or conflict.\n' +
         '  - Server rate limits retain their error details and Retry-After policy.\n' +
-        '  - --max-concurrency is a server limit per execution, never a shared client budget.',
+        "  - A run uses its environment's limit of tests in flight at once\n" +
+        '    (testsprite project env update <name> --max-concurrency <n>); a tunnel runs at most 5.',
     )
     .addHelpText('after', GLOBAL_OPTS_HINT)
     .action(async (testIdArgs: string[], cmdOpts: RunFlagOpts, command: Command) => {
@@ -2651,10 +2595,6 @@ export function createRunCommand(deps: TestDeps = {}): Command {
       if (command.getOptionValueSource('wait') === 'cli' && cmdOpts.wait === false) {
         assertNoTunnelOptions({ tunnelClientId: cmdOpts.tunnelClient });
       }
-      const maxConcurrency =
-        cmdOpts.maxConcurrency === undefined
-          ? DEFAULT_BATCH_RUN_CONCURRENCY
-          : Number(cmdOpts.maxConcurrency);
       const testIds = [...new Set(testIdArgs)];
 
       const report = parseJUnitReportFormat(cmdOpts.report);
@@ -2699,12 +2639,8 @@ export function createRunCommand(deps: TestDeps = {}): Command {
             nameFilter,
             wait: effectiveWait,
             noWait: command.getOptionValueSource('wait') === 'cli' && cmdOpts.wait === false,
-            concurrencyIsDefault: cmdOpts.maxConcurrency === undefined,
             timeoutIsDefault: cmdOpts.timeout === undefined,
             timeoutSeconds: parseTimeoutFlag(cmdOpts.timeout, 'timeout'),
-            maxConcurrency:
-              parseNumericFlag(cmdOpts.maxConcurrency, 'max-concurrency') ??
-              DEFAULT_BATCH_RUN_CONCURRENCY,
             report,
             reportFile: cmdOpts.reportFile,
             reportSuiteName: cmdOpts.reportSuiteName,
@@ -2734,14 +2670,12 @@ export function createRunCommand(deps: TestDeps = {}): Command {
             projectId,
             nameFilter,
             noWait: command.getOptionValueSource('wait') === 'cli' && cmdOpts.wait === false,
-            concurrencyIsDefault: cmdOpts.maxConcurrency === undefined,
             timeoutIsDefault: cmdOpts.timeout === undefined,
             tunnelClientId: cmdOpts.tunnelClient,
             timeoutSeconds:
               cmdOpts.timeout === undefined
                 ? DEFAULT_LOCAL_RUN_TIMEOUT_SECONDS
                 : parseTimeoutFlag(cmdOpts.timeout, 'timeout'),
-            maxConcurrency,
             report,
             reportFile: cmdOpts.reportFile,
             reportSuiteName: cmdOpts.reportSuiteName,
@@ -2843,8 +2777,6 @@ interface RunFlagOpts {
   project?: string;
   testlist?: string;
   filter?: string;
-  /** Server dispatch concurrency for the selected run mode. */
-  maxConcurrency?: string;
   report?: string;
   reportFile?: string;
   reportSuiteName?: string;
@@ -3042,6 +2974,11 @@ const TEST_LIST_COLUMNS: ReadonlyArray<TextTableColumn<CliTest>> = [
     render: test => (test.stepCount == null ? '-' : String(test.stepCount)),
   },
   {
+    header: 'ACCOUNT',
+    width: rows => Math.max(7, ...rows.map(test => terminalWidth(test.account ?? '-'))),
+    render: test => test.account ?? '-',
+  },
+  {
     header: 'UPDATED',
     width: rows => Math.max(7, ...rows.map(test => test.updatedAt.length)),
     render: test => test.updatedAt,
@@ -3085,6 +3022,7 @@ function renderTestText(t: CliTest): string {
     lines.push(`version:     ${terminalSafeLine(t.version.label ?? t.version.hash)}`);
   }
   if (t.description) lines.push(`description: ${terminalSafeLine(t.description)}`);
+  if (t.account) lines.push(`account:     ${terminalSafeLine(t.account)}`);
   const steps = Array.isArray(t.steps) ? (t.steps as unknown[]) : undefined;
   const stepCount = typeof t.stepCount === 'number' ? t.stepCount : steps?.length;
   if (typeof stepCount === 'number') lines.push(`steps:       ${stepCount}`);

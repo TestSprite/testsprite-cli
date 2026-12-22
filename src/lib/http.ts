@@ -484,7 +484,6 @@ export class HttpClient {
       testIds?: string[];
       tunnelClientId?: string;
       targetUrl?: string;
-      maxConcurrency?: number;
     },
     options: { signal?: AbortSignal } = {},
   ): Promise<CliTestListRunResponse> {

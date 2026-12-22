@@ -242,12 +242,6 @@ export interface BatchRunFreshRequest {
   /** See `TriggerRunBody.tunnelClientId`; carries every test of the request. Echoed when used. */
   tunnelClientId?: string;
   /**
-   * The most frontend tests of each run this request starts that execute at
-   * once (the server also caps a tunnelled run). Echoed with the cap it
-   * applied when a frontend run was started.
-   */
-  maxConcurrency?: number;
-  /**
    * `'all'`: the server seeds every selected case into one execution and
    * paces dispatch itself (as for a GitHub App run) instead of cutting the
    * selection to the per-key budget and returning the rest as `deferred`.
@@ -266,7 +260,6 @@ export interface ProjectRunRequest {
   targetUrl?: string;
   tunnelClientId?: string;
   skipDependencies?: boolean;
-  maxConcurrency?: number;
   admission?: 'all';
   previewName?: string;
   githubTrigger?: CiGithubTrigger;
@@ -356,9 +349,8 @@ export interface BatchRunFreshResponse {
   /** The request's tunnel, echoed once a test was started through it. */
   tunnelClientId?: string;
   /**
-   * The cap the server applied to each run it started (the highest when the
-   * request spans projects), echoed when the request sent `maxConcurrency`
-   * and a frontend run was started.
+   * The cap the server applied to a run it started through a tunnel. The CLI
+   * sends no limit of its own: the project's setting applies.
    */
   maxConcurrency?: number;
 }

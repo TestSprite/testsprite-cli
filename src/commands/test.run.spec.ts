@@ -413,7 +413,7 @@ describe('runTestRun / runTestRunAll — autoHeal on the wire', () => {
     const { credentialsPath } = makeCreds();
     const bodies: Record<string, unknown>[] = [];
     await runTestRunAll(
-      { ...baseOpts, projectId: 'project_x', maxConcurrency: 5 },
+      { ...baseOpts, projectId: 'project_x' },
       {
         credentialsPath,
         fetchImpl: captureBody(bodies, EMPTY_BATCH),
@@ -845,7 +845,7 @@ function heldRunHarness(
 }
 
 describe('actual all-held project contract', () => {
-  const bulk = { ...heldRunOptions, projectId: 'project_1', maxConcurrency: 2 };
+  const bulk = { ...heldRunOptions, projectId: 'project_1' };
   it.each([false, true])('joins all-held bulk work without allow-empty (named=%s)', async named => {
     const h = heldRunHarness({ multiple: named });
     await runTestRunAll(

@@ -14,7 +14,7 @@ import {
 } from './tunnel-session.js';
 import { TunnelClient, type TunnelClientOptions } from '../vendor/tunnel-client/index.js';
 import { assertLocalPortListening, type LocalPortProbeDeps } from './local-target.js';
-import { recordTelemetryExtras, recordTelemetryTunnelOpened } from './telemetry.js';
+import { recordTelemetryTunnelOpened } from './telemetry.js';
 import type { HttpClient } from './http.js';
 import type { RunWaitSnapshot } from './run-wait.js';
 import { Output } from './output.js';
@@ -202,7 +202,6 @@ export interface EnvironmentTunnelContext {
   client: HttpClient;
   clientId: string;
   targets?: ReadonlyMap<string, ResolvedRunTarget>;
-  maxConcurrency: number;
   deadlineMs: number;
   session: Awaited<ReturnType<typeof openTunnelSession>>;
   cancellation: (runId: string) => 'cancelled' | 'cancel-failed' | 'already-terminal' | undefined;
@@ -220,7 +219,6 @@ export interface EnvironmentTunnelContext {
 /** Own tunnel lifecycle and executions, without a client-side dispatch capacity loop. */
 export async function withEnvironmentTunnel<T>(
   opts: CommonOptions & {
-    maxConcurrency?: number;
     timeoutSeconds?: number;
     tunnelClientId?: string;
   },
@@ -241,7 +239,6 @@ export async function withEnvironmentTunnel<T>(
     stderr(
       `[advisory] An HTTP proxy is configured for this process. The tunnel control channel honours it, but ${TUNNEL_DATA_PLANE_PROXY_BYPASS_DESCRIPTION} — if the run cannot reach your machine, an egress proxy is the first thing to rule out.`,
     );
-  recordTelemetryExtras({ localConcurrencyLimit: opts.maxConcurrency ?? 5 });
   const seen = new Set<string>();
   for (const target of targets) {
     if (seen.has(target.targetUrl)) continue;
@@ -357,7 +354,6 @@ export async function withEnvironmentTunnel<T>(
       client,
       session,
       clientId: session.clientId,
-      maxConcurrency: opts.maxConcurrency ?? 5,
       deadlineMs: Date.now() + (opts.timeoutSeconds ?? 600) * 1000,
       cancellation: runId => cancellations.get(runId),
       cancelActive: () => cancel(),

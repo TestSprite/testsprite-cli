@@ -18,7 +18,6 @@ async function rejectedBy(targetUrl: string): Promise<ApiError> {
       projectId: 'project-1',
       targetUrl,
       timeoutSeconds: 60,
-      maxConcurrency: 50,
     },
     {
       env: { TESTSPRITE_API_KEY: 'sk-user-test', TESTSPRITE_API_URL: 'http://localhost:13599' },

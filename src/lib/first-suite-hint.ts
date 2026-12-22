@@ -53,6 +53,8 @@ export function firstSuiteNextSteps(type: string): string {
         ]),
     `         ${plan}`,
     '         testsprite apply',
+    "       Rules the agent should always follow go in the project's settings:",
+    '         testsprite project settings set --instruction "<text>"',
   ].join('\n');
 }
 

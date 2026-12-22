@@ -87,15 +87,12 @@ const listOpts = {
   listId: 'L',
   wait: false,
   timeoutSeconds: 60,
-  maxConcurrency: 5,
 };
 function listFixture(
   config: {
     count?: number;
     split?: boolean;
     missingEcho?: boolean;
-    missingCap?: boolean;
-    effectiveCap?: number;
     interrupt?: boolean;
     secondFailure?: boolean;
     /** Three projects, and the second launch gets no answer. */
@@ -154,9 +151,6 @@ function listFixture(
           );
         return json({
           ...(config.missingEcho ? {} : { tunnelClientId: 'client-local' }),
-          ...(config.missingCap
-            ? {}
-            : { maxConcurrency: config.effectiveCap ?? call.body?.maxConcurrency }),
           accepted: (call.body!.testIds as string[]).map(testId => ({
             testId,
             resultId: `result-${testId}`,
@@ -195,32 +189,13 @@ function listFixture(
   return h;
 }
 describe('native automatic test-list tunnel launches', () => {
-  it('passes the requested cap unchanged to every distinct target execution and accepts a lower effective cap', async () => {
-    const h = listFixture({ count: 4, split: true, effectiveCap: 2 });
-    await runTestlistRun({ ...listOpts, maxConcurrency: 3 }, h.deps);
-    expect(
-      h.calls
-        .filter(c => c.url.pathname.endsWith('/testlist/L/run'))
-        .map(c => c.body?.maxConcurrency),
-    ).toEqual([3, 3]);
+  it('sends no limit through a tunnel', async () => {
+    const h = listFixture({ count: 4, split: true });
+    await runTestlistRun(listOpts, h.deps);
+    const launches = h.calls.filter(c => c.url.pathname.endsWith('/testlist/L/run'));
+    expect(launches).toHaveLength(2);
+    expect(launches.some(c => 'maxConcurrency' in c.body!)).toBe(false);
   });
-  it.each([{ missingCap: true }, { effectiveCap: 6 }, { effectiveCap: 0 }])(
-    'refuses an unconfirmed tunnel dispatch cap %j and cancels its owned execution once',
-    async config => {
-      const h = listFixture(config);
-      await expect(runTestlistRun(listOpts, h.deps)).rejects.toMatchObject({
-        code: 'UNSUPPORTED',
-        exitCode: 7,
-        details: { field: 'maxConcurrency' },
-      });
-      expect(h.calls.filter(c => c.url.pathname.endsWith('/cancel'))).toHaveLength(1);
-      expect(h.output().results[0]).toMatchObject({
-        runId: 'list-exec-1',
-        resultId: 'result-test-0',
-      });
-      expect(h.stops()).toBe(1);
-    },
-  );
   it('sends 60 same-origin members in one request without a hidden chunker', async () => {
     const h = listFixture({ count: 60 });
     await runTestlistRun(listOpts, h.deps);

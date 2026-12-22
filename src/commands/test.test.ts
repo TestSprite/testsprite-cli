@@ -186,7 +186,9 @@ describe('createTestCommand — surface', () => {
       }
       if (name === 'cancel') expect(help).toContain('one cancellation request per execution');
       if (name === 'run') {
-        expect(help).toContain('server limit per execution');
+        expect(help).toContain("A run uses its environment's limit of tests in flight at once");
+        // Named only as the environment's option, never listed as one of run's own.
+        expect(help).not.toMatch(/^\s+--max-concurrency/m);
         expect(help).not.toContain('split across its runs');
       }
     },
@@ -551,6 +553,7 @@ describe('runList', () => {
       'PRIORITY',
       'VERSION',
       'STEPS',
+      'ACCOUNT',
       'UPDATED',
     ]) {
       expect(block).toContain(header);
@@ -569,6 +572,27 @@ describe('runList', () => {
     expect(block).toContain('v1.0');
     expect(block).toMatch(/High\s+v1\.2\s+8\s/);
     expect(block).toMatch(/-\s+v1\.0\s+-\s/);
+  });
+
+  it('text mode names the account each test signs in as, and a dash when it names none', async () => {
+    const { credentialsPath } = makeCreds();
+    const fetchImpl = makeFetch(() => ({
+      body: { items: [{ ...FE_TEST, account: 'coach' }, BE_TEST], nextToken: null },
+    }));
+    const out: string[] = [];
+    await runList(
+      {
+        profile: 'default',
+        output: 'text',
+        debug: false,
+        projectId: 'project_alice',
+        pageSize: 25,
+        columns: 'id,account',
+        noHeader: true,
+      },
+      { credentialsPath, fetchImpl, stdout: line => out.push(line) },
+    );
+    expect(out.join('\n').split('\n')).toEqual(['test_fe  coach', 'test_be  -']);
   });
 
   it('text mode selects/reorders columns and suppresses the header', async () => {
@@ -875,6 +899,21 @@ describe('runGet', () => {
     expect(block).toContain('version:     v1.2');
     expect(block).toContain('steps:       8');
     expect(block).not.toContain('status:');
+    expect(block).not.toContain('account:');
+  });
+
+  it('prints the account a test signs in as', async () => {
+    const { credentialsPath } = makeCreds();
+    const out: string[] = [];
+    await runGet(
+      { profile: 'default', output: 'text', debug: false, testId: 'test_fe' },
+      {
+        credentialsPath,
+        fetchImpl: makeFetch(() => ({ body: { ...FE_TEST, account: 'coach' } })),
+        stdout: line => out.push(line),
+      },
+    );
+    expect(out.join('\n').split('\n')).toContain('account:     coach');
   });
 
   describe('steps rendering tolerates malformed wire elements', () => {
@@ -1231,7 +1270,6 @@ describe('native launch portal links', () => {
           projectId: 'project_1',
           wait: false,
           timeoutSeconds: 60,
-          maxConcurrency: 5,
         },
         h.deps,
       );

@@ -643,7 +643,11 @@ describe('a command removed in 0.17.0, outside the read commands', () => {
 
 describe('a removed option', () => {
   const ENV_CREATE =
-    'set it on an environment once the project exists: testsprite project env create --name default --url <url> (the folder remembers the project `project create` made), which takes the sign-in flags';
+    'set it on an environment once the project exists: testsprite project env create --name default --url <url> (the folder remembers the project `project create` made)';
+  const ACCOUNT_CREATE =
+    'a test account is an account on an environment: testsprite project account create <account> --env <name> --username <user> --password-file <path>';
+  const ACCOUNT_UPDATE =
+    "change an account's username or password on an environment: testsprite project account update <account> --env <name> --username <user> --password-file <path>";
   const ENV_UPDATE =
     'set it on an environment: testsprite project env update <name> --project <project-id> with the same flag';
 
@@ -729,12 +733,30 @@ describe('a removed option', () => {
   });
 
   it.each([
-    [['project', 'create', '--name', 'shop', '--password=hunter2'], 'create', ENV_CREATE],
-    [['project', 'create', '--name', 'shop', '--password', 'hunter2'], 'create', ENV_CREATE],
-    [['project', 'update', 'p_1', '--password=hunter2'], 'update', ENV_UPDATE],
-    [['project', 'update', 'p_1', '--password', 'hunter2'], 'update', ENV_UPDATE],
+    [
+      ['project', 'create', '--name', 'shop', '--password=hunter2'],
+      'create',
+      `0.17.0; ${ACCOUNT_CREATE}, once the project has an environment`,
+    ],
+    [
+      ['project', 'create', '--name', 'shop', '--password', 'hunter2'],
+      'create',
+      `0.17.0; ${ACCOUNT_CREATE}, once the project has an environment`,
+    ],
+    [['project', 'update', 'p_1', '--password=hunter2'], 'update', `0.17.0; ${ACCOUNT_UPDATE}`],
+    [['project', 'update', 'p_1', '--password', 'hunter2'], 'update', `0.17.0; ${ACCOUNT_UPDATE}`],
+    [
+      ['project', 'env', 'create', '--name', 'stg', '--password=hunter2'],
+      'env create',
+      `1.0.0; ${ACCOUNT_CREATE}, once the environment exists`,
+    ],
+    [
+      ['project', 'env', 'update', 'stg', '--password', 'hunter2'],
+      'env update',
+      `1.0.0; ${ACCOUNT_UPDATE}`,
+    ],
   ])('%j names the option and never prints its value', async (args, leaf, replacement) => {
-    const pointer = `\`project ${leaf} --password\` was removed in 0.17.0; ${replacement}`;
+    const pointer = `\`project ${leaf} --password\` was removed in ${replacement}`;
     const printed = await cli(args);
     expect(printed.exit).toBe(5);
     expect(printed.stderr).toContain(`${pointer}\n`);

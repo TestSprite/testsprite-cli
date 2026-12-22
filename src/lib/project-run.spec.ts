@@ -46,7 +46,6 @@ describe('project launch transport', () => {
         environment: 'template',
         previewName: 'github-pr-9',
         targetUrl: launched.targetUrl,
-        maxConcurrency: 4,
       },
       { signal },
     );
@@ -61,7 +60,6 @@ describe('project launch transport', () => {
       environment: 'template',
       previewName: 'github-pr-9',
       targetUrl: launched.targetUrl,
-      maxConcurrency: 4,
     });
     expect(new Headers(init.headers).get('idempotency-key')).toBeNull();
     expect(new Headers(init.headers).get('x-request-id')).toBe(response.requestId);

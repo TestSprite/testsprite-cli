@@ -55,7 +55,7 @@ const REMOVED_COMMANDS: Readonly<Record<string, ReadonlyMap<string, string>>> = 
     ['docs', 'attach the document to the request: testsprite plan --file <path>'],
     [
       'sign-in',
-      "an existing environment's sign-in is set in the Portal; testsprite project env create still takes the sign-in flags",
+      'who a test signs in as is an account: testsprite project account create <account> --env <name>, with --username and --password-file, or --sign-in manual|otp',
     ],
     [
       'credential',
@@ -101,13 +101,20 @@ export function removedCommandPointer(groupPath: string, name: string): string |
 }
 
 const ENV_CREATE =
-  'set it on an environment once the project exists: testsprite project env create --name default --url <url> (the folder remembers the project `project create` made), which takes the sign-in flags';
+  'set it on an environment once the project exists: testsprite project env create --name default --url <url> (the folder remembers the project `project create` made)';
 const ENV_UPDATE =
   'set it on an environment: testsprite project env update <name> --project <project-id> with the same flag';
+const ACCOUNT_CREATE =
+  'a test account is an account on an environment: testsprite project account create <account> --env <name> --username <user> --password-file <path>';
+const ACCOUNT_UPDATE =
+  "change an account's username or password on an environment: testsprite project account update <account> --env <name> --username <user> --password-file <path>";
+const ACCOUNT_SIGN_IN =
+  'the way of signing in belongs to an account: testsprite project account create <account> --env <name> --sign-in manual|otp (--session-ttl with manual, --otp-channel with otp)';
 const NO_RESULT_ON_A_CASE =
   'a test case carries no result; read its results with testsprite result list --test <test-id> (--limit 1 for the latest)';
 
-const ENVIRONMENT_OPTIONS = ['--url', '--local', '--username', '--password', '--password-file'];
+const ADDRESS_OPTIONS = ['--url', '--local'];
+const ACCOUNT_OPTIONS = ['--username', '--password', '--password-file'];
 
 const LOCAL_ENVIRONMENT =
   'the address lives on the environment: testsprite project env create --project <project-id> --name local --url http://localhost:<port>, then testsprite run <test-id...> --env local (no flag when it is the default) opens the tunnel';
@@ -184,15 +191,39 @@ const REMOVED_IN_0_20: ReadonlyArray<[string, string]> = [
   ['project update --clear-test-id-attributes', NO_TEST_ID_ATTRIBUTES],
 ];
 
+const SET_INSTRUCTION =
+  'instructions are a project setting: testsprite project settings set --project <project-id> --instruction <text> (or --instruction-file <path>)';
+
+const ENVIRONMENT_LIMIT =
+  'the limit of tests in flight at once belongs to the environment: testsprite project env update <name> --max-concurrency <n> (a tunnel runs at most 5)';
+
+/** The options removed in 1.0.0, by the command that took them, and what replaced them. */
+const REMOVED_IN_1_0: ReadonlyArray<[string, string]> = [
+  ['project create --instruction', `${SET_INSTRUCTION}, once the project exists`],
+  ['project update --instruction', SET_INSTRUCTION],
+  ['run --max-concurrency', ENVIRONMENT_LIMIT],
+  ['ci run --max-concurrency', ENVIRONMENT_LIMIT],
+  ...ACCOUNT_OPTIONS.flatMap((option): [string, string][] => [
+    [`project env create ${option}`, `${ACCOUNT_CREATE}, once the environment exists`],
+    [`project env update ${option}`, ACCOUNT_UPDATE],
+  ]),
+  ...['--sign-in', '--otp-channel', '--session-ttl'].map((option): [string, string] => [
+    `project env create ${option}`,
+    `${ACCOUNT_SIGN_IN}, once the environment exists`,
+  ]),
+  [
+    'project env update --clear-credentials',
+    'remove the account from the environment: testsprite project account delete <account> --env <name> --confirm',
+  ],
+];
+
 /** The options removed in 0.17.0, by the command that took them, and what replaced them. */
 const REMOVED_IN_0_17: ReadonlyArray<[string, string]> = [
-  ...ENVIRONMENT_OPTIONS.map((option): [string, string] => [
-    `project create ${option}`,
-    ENV_CREATE,
-  ]),
-  ...ENVIRONMENT_OPTIONS.map((option): [string, string] => [
-    `project update ${option}`,
-    ENV_UPDATE,
+  ...ADDRESS_OPTIONS.map((option): [string, string] => [`project create ${option}`, ENV_CREATE]),
+  ...ADDRESS_OPTIONS.map((option): [string, string] => [`project update ${option}`, ENV_UPDATE]),
+  ...ACCOUNT_OPTIONS.flatMap((option): [string, string][] => [
+    [`project create ${option}`, `${ACCOUNT_CREATE}, once the project has an environment`],
+    [`project update ${option}`, ACCOUNT_UPDATE],
   ]),
   [
     'project create --description',
@@ -218,6 +249,7 @@ const REMOVED_OPTIONS: ReadonlyMap<string, { version: string; replacement: strin
       ['0.18.0', REMOVED_IN_0_18],
       ['0.19.0', REMOVED_IN_0_19],
       ['0.20.0', REMOVED_IN_0_20],
+      ['1.0.0', REMOVED_IN_1_0],
     ] as const
   ).flatMap(([version, options]) =>
     options.map(([option, replacement]): [string, { version: string; replacement: string }] => [

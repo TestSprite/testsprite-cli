@@ -184,6 +184,7 @@ export function renderResultDetail(detail: ResultDetail): string {
     lineField('resultId', detail.resultId),
     lineField('runId', present(detail.runId) ?? '-'),
     lineField('caseKey', present(detail.caseKey) ?? '-'),
+    ...optionalLine('account', detail.account ?? null),
     // While a result runs, its process status says where it is.
     ...(isResultRunning(detail.testStatus)
       ? optionalLine('processStatus', detail.processStatus)

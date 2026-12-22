@@ -4,7 +4,7 @@
  * All HTTP is mocked via `makeFetch` / `makeCreds`, same harness as
  * `project.test.ts`. Every write verb is exercised for its wire shape
  * (method, path, body) and the local validations that
- * must refuse BEFORE any request is sent. Secrets: the password must never
+ * must refuse BEFORE any request is sent. Secrets: a credential must never
  * appear on stdout in either output mode.
  */
 
@@ -104,11 +104,19 @@ function env(overrides: Partial<CliProjectEnvironment> = {}): CliProjectEnvironm
     name: 'demo',
     url: 'https://demo.example.com',
     isDefault: true,
-    signIn: { mode: 'account', username: 'qa+demo@example.com' },
+    accounts: [{ name: 'main', signIn: 'account', username: 'qa+demo@example.com' }],
     updatedAt: '2026-09-09T00:00:00.000Z',
     variables: {},
     ...overrides,
   };
+}
+
+/** A backend project's environment: it lists no accounts and carries its API sign-in. */
+function apiEnv(api: Record<string, unknown> = {}): CliProjectEnvironment {
+  return env({
+    accounts: undefined,
+    api: { auth: 'none', credentialSet: false, authError: '', headers: {}, ...api } as never,
+  });
 }
 
 /** The app is up: the check that something listens on the port connects at once. */
@@ -146,20 +154,23 @@ describe('project env — command surface', () => {
     expect(names).toEqual(['create', 'delete', 'get', 'list', 'set-default', 'update']);
   });
 
-  it('create exposes --project, --name, --url, --username, --password, --password-file, --set-default', () => {
+  it('create exposes --project, --name, --url, --var, --set-default, and no account option', () => {
     const envCmd = createProjectEnvCommand();
     const create = envCmd.commands.find(c => c.name() === 'create')!;
     const longs = create.options.map(o => o.long);
+    for (const flag of ['--project', '--name', '--url', '--var', '--set-default']) {
+      expect(longs).toContain(flag);
+    }
+    // Who a test signs in as is an account: `project account create`.
     for (const flag of [
-      '--project',
-      '--name',
-      '--url',
       '--username',
       '--password',
       '--password-file',
-      '--set-default',
+      '--sign-in',
+      '--otp-channel',
+      '--session-ttl',
     ]) {
-      expect(longs).toContain(flag);
+      expect(longs).not.toContain(flag);
     }
     // An environment always has an address — there is no URL-less shape to opt
     // into, and `--no-url` would silently negate `--url` in commander. And the
@@ -169,7 +180,7 @@ describe('project env — command surface', () => {
     expect(longs).not.toContain('--origin-mode');
   });
 
-  it('create combines sign-in flags with variables and safe output', async () => {
+  it('create sends the variables, prints the account count and says where an account is added', async () => {
     const { credentialsPath } = makeCreds();
     const calls: Call[] = [];
     const stdout: string[] = [];
@@ -180,11 +191,7 @@ describe('project env — command surface', () => {
       fetchImpl: makeFetch(calls, () => ({
         body: {
           environment: {
-            ...env({
-              name: 'staging',
-              signIn: { mode: 'manual', username: null },
-              variables,
-            }),
+            ...env({ name: 'staging', accounts: [], variables }),
             password: SECRET,
             config: { password: SECRET },
           },
@@ -203,10 +210,6 @@ describe('project env — command surface', () => {
         'staging',
         '--url',
         'https://staging.example.com',
-        '--sign-in',
-        'sso',
-        '--session-ttl',
-        'never',
         '--var',
         'REGION=west',
         '--var',
@@ -219,25 +222,51 @@ describe('project env — command surface', () => {
     expect(calls[1]!.body).toEqual({
       name: 'staging',
       url: 'https://staging.example.com',
-      signIn: 'manual',
-      sessionReuseTtlSeconds: -1,
       variables,
     });
     expect(stdout).toHaveLength(1);
-    expect(stdout[0]).toContain('signIn:      manual');
+    expect(stdout[0]).toContain('accounts:    0');
     expect(stdout[0]).toContain('REGION=west');
     expect(stdout[0]).toContain('ROLE=qa');
     expect(stdout[0]).not.toContain(SECRET);
-    expect(stderr.join('\n')).toContain('SSO selected: runs will NOT be signed in');
+    expect(stderr).toContain(
+      'staging has no account yet. If the app needs sign-in, add one: testsprite project account create main --env staging --username <user> --password-file <path>',
+    );
   });
 
-  it('update exposes --url, --rename (and no --clear-url); delete exposes --confirm', () => {
+  it('create says nothing about accounts in JSON mode, or for a backend environment', async () => {
+    const created = async (output: 'text' | 'json', environment: CliProjectEnvironment) => {
+      const { credentialsPath } = makeCreds();
+      const stderr: string[] = [];
+      await runEnvCreate(
+        { ...COMMON, output, projectId: PROJECT_ID, name: 'staging', url: environment.url },
+        {
+          credentialsPath,
+          fetchImpl: makeFetch([], () => ({ body: { environment, created: true } })),
+          stdout: () => {},
+          stderr: line => stderr.push(line),
+        },
+      );
+      return stderr.join('\n');
+    };
+    expect(await created('json', env({ name: 'staging', accounts: [] }))).toBe('');
+    expect(await created('text', env({ name: 'staging', accounts: undefined }))).toBe('');
+  });
+
+  it('update exposes --url, --rename and --var, and no account option; delete exposes --confirm', () => {
     const envCmd = createProjectEnvCommand();
     const update = envCmd.commands.find(c => c.name() === 'update')!;
-    expect(update.options.map(o => o.long)).toEqual(
-      expect.arrayContaining(['--url', '--rename', '--username', '--password-file']),
-    );
-    expect(update.options.map(o => o.long)).not.toContain('--clear-url');
+    const longs = update.options.map(o => o.long);
+    expect(longs).toEqual(expect.arrayContaining(['--url', '--rename', '--var']));
+    for (const flag of [
+      '--clear-url',
+      '--username',
+      '--password',
+      '--password-file',
+      '--clear-credentials',
+    ]) {
+      expect(longs).not.toContain(flag);
+    }
     const del = envCmd.commands.find(c => c.name() === 'delete')!;
     expect(del.options.map(o => o.long)).toContain('--confirm');
   });
@@ -246,27 +275,32 @@ describe('project env — command surface', () => {
 const PORTAL_URL =
   'https://portal.example.com/dashboard-v3/o/org-1/projects/proj/settings/environments?env=env-1';
 
-function manual(
+/** An environment with a password account and one that signs in with a saved login. */
+function savedLogin(
   state: string,
   expiresAt: string | null = '2026-11-14T23:45:05.000Z',
   ttl = 120,
 ): Partial<CliProjectEnvironment> {
   return {
     portalUrl: PORTAL_URL,
-    signIn: {
-      mode: 'manual',
-      username: null,
-      session: {
-        state,
-        capturedAt: state === 'never' ? null : '2026-11-14T23:43:05.000Z',
-        expiresAt,
-        ttlSeconds: ttl,
+    accounts: [
+      { name: 'main', signIn: 'account', username: 'qa+demo@example.com' },
+      {
+        name: 'coach',
+        signIn: 'manual',
+        username: null,
+        session: {
+          state,
+          capturedAt: state === 'never' ? null : '2026-11-14T23:43:05.000Z',
+          expiresAt,
+          ttlSeconds: ttl,
+        },
       },
-    },
+    ],
   };
 }
 
-describe('manual login state and the Portal link', () => {
+describe("an environment's accounts and the Portal link", () => {
   async function getText(environment: CliProjectEnvironment): Promise<string> {
     const { credentialsPath } = makeCreds();
     const output: string[] = [];
@@ -281,51 +315,83 @@ describe('manual login state and the Portal link', () => {
   }
 
   it.each([
-    [manual('never', null), 'not logged in yet', '120s'],
-    [manual('valid'), 'signed in until 2026-11-14T23:45:05.000Z', '120s'],
-    [manual('expired'), 'expired at 2026-11-14T23:45:05.000Z', '120s'],
-    [manual('valid', null, -1), 'signed in (never expires)', 'never expires'],
-  ])('get shows the manual login %#, its TTL and the link', async (fields, login, ttl) => {
+    [savedLogin('never', null), 'not logged in yet'],
+    [savedLogin('valid'), 'signed in until 2026-11-14T23:45:05.000Z'],
+    [savedLogin('expired'), 'expired at 2026-11-14T23:45:05.000Z'],
+    [savedLogin('valid', null, -1), 'signed in (never expires)'],
+  ])('get lists each account with its saved login %#, and the link', async (fields, login) => {
     const text = await getText(env(fields));
-    expect(text).toContain('signIn:      manual');
-    expect(text).toContain(`session:     ${login}`);
-    expect(text).toContain(`session-ttl: ${ttl}`);
-    expect(text).toContain(`portalUrl:   ${PORTAL_URL}`);
+    expect(text.split('\n')).toEqual(
+      expect.arrayContaining([
+        'accounts:    2',
+        '  main    account (qa+demo@example.com)',
+        `  coach   manual (${login})`,
+        `portalUrl:   ${PORTAL_URL}`,
+      ]),
+    );
+    expect(text).not.toContain('signIn:');
+    expect(text).not.toContain('session');
   });
 
-  it('get reads an older server, which sends authMode and manualLogin, as signIn', async () => {
-    const legacy = {
-      ...env(),
-      signIn: undefined,
-      authMode: 'manual',
-      hasCredentials: false,
-      username: null,
-      enableOtp: false,
-      portalUrl: PORTAL_URL,
-      manualLogin: {
-        session: 'expired',
-        capturedAt: '2026-11-14T23:43:05.000Z',
-        expiresAt: '2026-11-14T23:45:05.000Z',
-        sessionReuseTtlSeconds: 120,
+  it('get shows the way alone for an account the server sent no login or username for', async () => {
+    const text = await getText(
+      env({ accounts: [{ name: 'coach', signIn: 'manual', username: null }] }),
+    );
+    expect(text.split('\n')).toEqual(
+      expect.arrayContaining(['accounts:    1', '  coach   manual']),
+    );
+    expect(text).not.toContain('portalUrl:');
+  });
+
+  it('get names the inbox a one-time-code account signs in with, and a new account per run', async () => {
+    const text = await getText(
+      env({
+        accounts: [
+          { name: 'main', signIn: 'otp', username: 'inbox@mailslurp.xyz' },
+          {
+            name: 'buyer',
+            signIn: 'account',
+            username: 'stored@example.com',
+            newAccountPerRun: true,
+          },
+        ],
+      }),
+    );
+    expect(text.split('\n')).toEqual(
+      expect.arrayContaining([
+        'accounts:    2',
+        '  main    otp (inbox@mailslurp.xyz)',
+        '  buyer   new account per run',
+      ]),
+    );
+    expect(text).not.toContain('stored@example.com');
+  });
+
+  it('get says a frontend environment with no sign-in has no account', async () => {
+    expect((await getText(env({ accounts: [] }))).split('\n')).toContain('accounts:    0');
+  });
+
+  it('JSON prints accounts and leaves out the signIn the server still sends older CLIs', async () => {
+    const { credentialsPath } = makeCreds();
+    const out: string[] = [];
+    const environment = { ...env(), signIn: { mode: 'account', username: 'qa+demo@example.com' } };
+    const res = await runEnvGet(
+      { ...COMMON, projectId: PROJECT_ID, name: 'demo' },
+      {
+        credentialsPath,
+        fetchImpl: makeFetch([], () => ({ body: { environment } })),
+        stdout: line => out.push(line),
+        stderr: () => {},
       },
-    };
-    const text = await getText(legacy as never);
-    expect(text).toContain('signIn:      manual');
-    expect(text).toContain('session:     expired at 2026-11-14T23:45:05.000Z');
-    expect(text).toContain('session-ttl: 120s');
-    expect(text).not.toContain('auth:');
-    expect(text).not.toContain('login:');
+    );
+    const printed = JSON.parse(out.join('\n')) as { environment: Record<string, unknown> };
+    expect(printed.environment.accounts).toEqual(env().accounts);
+    expect(printed.environment).not.toHaveProperty('signIn');
+    // Only the printed copy leaves it out.
+    expect(res.environment).toHaveProperty('signIn');
   });
 
-  it('get of a manual environment the server sent no session for prints no session lines', async () => {
-    const text = await getText(env({ signIn: { mode: 'manual', username: null } }));
-    expect(text).toContain('signIn:      manual');
-    expect(text).not.toContain('session:');
-    expect(text).not.toContain('session-ttl:');
-    expect(text).not.toContain('portal:');
-  });
-
-  it('list adds the manual login state to the AUTH column', async () => {
+  it("list names each environment's accounts in one column", async () => {
     const { credentialsPath } = makeCreds();
     const out: string[] = [];
     await runEnvList(
@@ -336,74 +402,23 @@ describe('manual login state and the Portal link', () => {
           body: {
             environments: [
               env(),
-              env({ name: 'sso', isDefault: false, ...manual('expired') }),
-              env({ name: 'sso-new', isDefault: false, ...manual('never', null) }),
+              env({ name: 'sso', isDefault: false, ...savedLogin('expired') }),
+              env({ name: 'open', isDefault: false, accounts: [] }),
             ],
           },
         })),
         stdout: l => out.push(l),
       },
     );
-    const text = out.join('\n');
-    expect(text).toContain('account');
-    expect(text).toMatch(/sso\s.*manual \(expired\)/);
-    expect(text).toMatch(/sso-new\s.*manual \(not logged in\)/);
-  });
-
-  it.each([
-    [
-      'manual',
-      `SSO selected: runs will NOT be signed in until someone logs in once in the Portal: ${PORTAL_URL} → Log in.`,
-    ],
-    ['otp', `OTP selected: see the provisioned inbox/phone in the Portal: ${PORTAL_URL}.`],
-  ])('create %s points at the environment in the Portal', async (signIn, hint) => {
-    const { credentialsPath } = makeCreds();
-    const stderr: string[] = [];
-    await runEnvCreate(
-      {
-        ...COMMON,
-        output: 'text',
-        projectId: PROJECT_ID,
-        name: 'staging',
-        url: 'https://staging.example.com',
-        signIn,
-      },
-      {
-        credentialsPath,
-        fetchImpl: makeFetch([], () => ({
-          body: {
-            environment: env({
-              name: 'staging',
-              signIn: { mode: signIn, username: null },
-              portalUrl: PORTAL_URL,
-            }),
-            created: true,
-          },
-        })),
-        stdout: () => {},
-        stderr: line => stderr.push(line),
-      },
-    );
-    expect(stderr).toContain(hint);
+    const lines = out.join('\n').split('\n');
+    expect(lines[0]).toMatch(/^NAME\s+DEFAULT\s+URL\s+LIMIT\s+ACCOUNTS$/);
+    expect(lines[1]).toMatch(/^demo\s.*\smain$/);
+    expect(lines[2]).toMatch(/^sso\s.*\smain, coach$/);
+    expect(lines[3]).toMatch(/^open\s.*\s—$/);
   });
 });
 
 describe('environment read and safe writes', () => {
-  it('get names the inbox an OTP environment signs in with', async () => {
-    const { credentialsPath } = makeCreds();
-    const output: string[] = [];
-    const command = createProjectEnvCommand({
-      credentialsPath,
-      fetchImpl: makeFetch([], () => ({
-        body: { environment: env({ signIn: { mode: 'otp', username: 'inbox@mailslurp.xyz' } }) },
-      })),
-      stdout: line => output.push(line),
-      stderr: () => {},
-    });
-    await command.parseAsync(['get', 'demo', '--project', PROJECT_ID], { from: 'user' });
-    expect(output.join('\n')).toContain('signIn:      otp (inbox@mailslurp.xyz)');
-  });
-
   it('get uses the name path', async () => {
     const { credentialsPath } = makeCreds();
     const calls: Call[] = [];
@@ -471,48 +486,6 @@ describe('environment read and safe writes', () => {
     }
   });
 
-  it('clear credentials sends clearCredentials', async () => {
-    const { credentialsPath } = makeCreds();
-    const calls: Call[] = [];
-    await runEnvUpdate(
-      { ...COMMON, projectId: PROJECT_ID, name: 'demo', clearCredentials: true } as Parameters<
-        typeof runEnvUpdate
-      >[0],
-      {
-        credentialsPath,
-        fetchImpl: makeFetch(calls, () => ({
-          body: { environment: env({ signIn: { mode: 'account', username: null } }) },
-        })),
-        stdout: () => {},
-        stderr: () => {},
-      },
-    );
-    expect(calls[1]?.body).toEqual({ clearCredentials: true });
-  });
-
-  it('clear credentials with a password is rejected locally', async () => {
-    const { credentialsPath } = makeCreds();
-    const calls: Call[] = [];
-    await expect(
-      runEnvUpdate(
-        {
-          ...COMMON,
-          projectId: PROJECT_ID,
-          name: 'demo',
-          clearCredentials: true,
-          password: SECRET,
-        } as Parameters<typeof runEnvUpdate>[0],
-        {
-          credentialsPath,
-          fetchImpl: makeFetch(calls, () => ({ body: { environment: env() } })),
-          stdout: () => {},
-          stderr: () => {},
-        },
-      ),
-    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR', exitCode: 5 });
-    expect(calls).toEqual([]);
-  });
-
   it('write confirmations retain the legacy id line', async () => {
     const { credentialsPath } = makeCreds();
     const output: string[] = [];
@@ -527,7 +500,7 @@ describe('environment read and safe writes', () => {
       deps,
     );
     await runEnvUpdate(
-      { ...COMMON, output: 'text', projectId: PROJECT_ID, name: 'demo', username: 'qa' },
+      { ...COMMON, output: 'text', projectId: PROJECT_ID, name: 'demo', rename: 'demo' },
       deps,
     );
     await runEnvSetDefault(
@@ -553,7 +526,6 @@ describe('environment variables', () => {
         projectId: PROJECT_ID,
         name: 'demo',
         url: 'https://new.example.com',
-        clearCredentials: true,
         vars: ['REGION=west'],
       },
       {
@@ -569,14 +541,12 @@ describe('environment variables', () => {
     expect(calls[0]?.method).toBe('GET');
     expect(calls[1]?.body).toEqual({
       url: 'https://new.example.com',
-      clearCredentials: true,
       variables: { REGION: 'west' },
     });
     expect(error).toMatchObject({
       code: 'UNSUPPORTED',
-      nextAction: expect.stringContaining('--clear-credentials'),
+      nextAction: expect.stringContaining('--var KEY=VALUE'),
     });
-    expect((error as ApiError).nextAction).toContain('--var');
     expect((error as ApiError).nextAction).toContain('URL may already have been applied');
     expect(output).toEqual([]);
   });
@@ -789,6 +759,141 @@ describe('environment variables', () => {
 // list
 // ---------------------------------------------------------------------------
 
+describe("an environment's limit of tests at once", () => {
+  it('update --max-concurrency sends the number and prints it back', async () => {
+    const { credentialsPath } = makeCreds();
+    const calls: Call[] = [];
+    const lines: string[] = [];
+    await runEnvUpdate(
+      { ...COMMON, output: 'text', projectId: PROJECT_ID, name: 'demo', maxConcurrency: '20' },
+      {
+        credentialsPath,
+        fetchImpl: makeFetch(calls, call => ({
+          body: { environment: env({ maxConcurrency: call.method === 'GET' ? null : 20 }) },
+        })),
+        stdout: line => lines.push(line),
+        stderr: () => {},
+      },
+    );
+    expect(writes(calls).map(call => call.body)).toEqual([{ maxConcurrency: 20 }]);
+    expect(lines.join('\n')).toContain('maxConcurrency: 20');
+  });
+
+  it('create --max-concurrency sends the number with the environment', async () => {
+    const { credentialsPath } = makeCreds();
+    const calls: Call[] = [];
+    await runEnvCreate(
+      { ...COMMON, projectId: PROJECT_ID, name: 'demo', url: env().url, maxConcurrency: '7' },
+      {
+        credentialsPath,
+        fetchImpl: makeFetch(calls, call =>
+          call.method === 'GET'
+            ? { body: { environments: [] } }
+            : { body: { environment: env({ maxConcurrency: 7 }) } },
+        ),
+        stdout: () => {},
+        stderr: () => {},
+      },
+    );
+    expect(writes(calls)[0]?.body).toMatchObject({ name: 'demo', maxConcurrency: 7 });
+  });
+
+  it.each(['0', '101', '2.5', 'ten', ''])('%j is refused before any request', async raw => {
+    const { credentialsPath } = makeCreds();
+    const calls: Call[] = [];
+    await expect(
+      runEnvUpdate(
+        { ...COMMON, projectId: PROJECT_ID, name: 'demo', maxConcurrency: raw },
+        { credentialsPath, fetchImpl: makeFetch(calls, () => ({ body: {} })), stdout: () => {} },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR', exitCode: 5 });
+    expect(calls).toEqual([]);
+  });
+
+  it('a server whose environments carry no limit is unsupported, and nothing is written', async () => {
+    const { credentialsPath } = makeCreds();
+    const calls: Call[] = [];
+    await expect(
+      runEnvUpdate(
+        { ...COMMON, projectId: PROJECT_ID, name: 'demo', maxConcurrency: '20' },
+        {
+          credentialsPath,
+          fetchImpl: makeFetch(calls, () => ({ body: { environment: env() } })),
+          stdout: () => {},
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'UNSUPPORTED', exitCode: 7 });
+    expect(writes(calls)).toEqual([]);
+  });
+
+  it('list and get show an environment without one as the default', async () => {
+    const { credentialsPath } = makeCreds();
+    const lines: string[] = [];
+    await runEnvList(
+      { ...COMMON, output: 'text', projectId: PROJECT_ID },
+      {
+        credentialsPath,
+        fetchImpl: makeFetch([], () => ({
+          body: {
+            environments: [
+              env({ maxConcurrency: null }),
+              env({ name: 'staging', isDefault: false, maxConcurrency: 12 }),
+            ],
+          },
+        })),
+        stdout: line => lines.push(line),
+      },
+    );
+    const table = lines.join('\n');
+    expect(table).toMatch(/LIMIT/);
+    expect(table).toMatch(/demo.*default/);
+    expect(table).toMatch(/staging.*12/);
+  });
+
+  it('shows the number runs are held to when the server sends it: the default, and the tunnel limit on a local environment', async () => {
+    const lines: string[] = [];
+    await runEnvList(
+      { ...COMMON, output: 'text', projectId: PROJECT_ID },
+      {
+        credentialsPath: makeCreds().credentialsPath,
+        fetchImpl: makeFetch([], () => ({
+          body: {
+            environments: [
+              env({ maxConcurrency: null, effectiveMaxConcurrency: 50 }),
+              env({
+                name: 'staging',
+                isDefault: false,
+                maxConcurrency: 12,
+                effectiveMaxConcurrency: 12,
+              }),
+              env({
+                name: 'local',
+                isDefault: false,
+                url: 'http://localhost:5173',
+                maxConcurrency: null,
+                effectiveMaxConcurrency: 5,
+              }),
+              env({
+                name: 'old-local',
+                isDefault: false,
+                url: 'http://localhost:5174',
+                maxConcurrency: 20,
+                effectiveMaxConcurrency: 5,
+              }),
+            ],
+          },
+        })),
+        stdout: line => lines.push(line),
+      },
+    );
+    const table = lines.join('\n');
+    expect(table).toMatch(/demo.*\s50 \(default\)\s/);
+    expect(table).toMatch(/staging.*\s12\s/);
+    expect(table).toMatch(/local.*5173\s+5 \(default\)\s/);
+    expect(table).toMatch(/old-local.*5174\s+5\s/);
+  });
+});
+
 describe('runEnvList', () => {
   it('GETs /projects/{id}/env and passes the payload through in JSON mode', async () => {
     const { credentialsPath } = makeCreds();
@@ -812,7 +917,7 @@ describe('runEnvList', () => {
     expect(JSON.parse(out.join('\n'))).toEqual(payload);
   });
 
-  it('renders NAME / DEFAULT / URL / AUTH in text mode, loopback URLs verbatim', async () => {
+  it('renders NAME / DEFAULT / URL / LIMIT / ACCOUNTS in text mode, loopback URLs verbatim', async () => {
     const { credentialsPath } = makeCreds();
     const out: string[] = [];
     await runEnvList(
@@ -827,8 +932,13 @@ describe('runEnvList', () => {
                 name: 'local-dev',
                 url: LOCAL_URL,
                 isDefault: false,
-                signIn: { mode: 'otp', username: 'inbox@mailslurp.xyz' },
+                accounts: [
+                  { name: 'main', signIn: 'account', username: 'harris@localhost.test' },
+                  { name: 'admin', signIn: 'account', username: 'root@localhost.test' },
+                ],
               }),
+              // No sign-in, so no account: the column has to say so rather than go blank.
+              env({ name: 'public-docs', isDefault: false, accounts: [] }),
             ],
           },
         })),
@@ -836,89 +946,38 @@ describe('runEnvList', () => {
       },
     );
     const text = out.join('\n');
-    expect(text).toMatch(/NAME\s+DEFAULT\s+URL\s+AUTH\s+ACCOUNT/);
-    expect(text).toContain('demo');
-    expect(text).toContain('https://demo.example.com');
-    expect(text).toMatch(/demo\s.*account\s+qa\+demo@example\.com/);
-    expect(text).toContain('local-dev');
-    expect(text).toContain(LOCAL_URL);
-    expect(text).toMatch(/local-dev\s.*otp\s+inbox@mailslurp\.xyz/);
-  });
-
-  it('list reads an older server, which sends authMode and username, as signIn', async () => {
-    const { credentialsPath } = makeCreds();
-    const out: string[] = [];
-    const legacy = (over: Record<string, unknown>) => ({ ...env(), signIn: undefined, ...over });
-    await runEnvList(
-      { ...COMMON, output: 'text', projectId: PROJECT_ID },
-      {
-        credentialsPath,
-        fetchImpl: makeFetch([], () => ({
-          body: {
-            environments: [
-              legacy({
-                authMode: 'account',
-                hasCredentials: true,
-                username: 'qa@example.com',
-                enableOtp: false,
-              }),
-              legacy({
-                name: 'otp',
-                authMode: 'otp',
-                hasCredentials: false,
-                username: null,
-                enableOtp: true,
-              }),
-            ],
-          },
-        })),
-        stdout: l => out.push(l),
-      },
-    );
-    const text = out.join('\n');
-    expect(text).toMatch(/demo\s.*account\s+qa@example\.com/);
-    expect(text).toMatch(/otp\s.*otp\s+—/);
-    expect(text).not.toContain('credentials set');
-  });
-
-  it('shows the test-account username per environment, and never a password', async () => {
-    const { credentialsPath } = makeCreds();
-    const out: string[] = [];
-    await runEnvList(
-      { ...COMMON, output: 'text', projectId: PROJECT_ID },
-      {
-        credentialsPath,
-        fetchImpl: makeFetch([], () => ({
-          body: {
-            environments: [
-              env(),
-              // An environment someone made for the app on their own machine.
-              env({
-                name: 'local-harris',
-                url: LOCAL_URL,
-                isDefault: false,
-                signIn: { mode: 'account', username: 'harris@localhost.test' },
-              }),
-              // Nothing stored: the column has to say so rather than go blank.
-              env({
-                name: 'public-docs',
-                isDefault: false,
-                signIn: { mode: 'public', username: null },
-              }),
-            ],
-          },
-        })),
-        stdout: l => out.push(l),
-      },
-    );
-    const text = out.join('\n');
-    expect(text).toContain('qa+demo@example.com');
-    expect(text).toContain('harris@localhost.test');
-    // `public-docs` has no account; the row still renders with an em dash.
-    expect(text).toMatch(/public-docs.*—/);
-    // The facade never sends a password, and nothing here may invent one.
+    expect(text).toMatch(/NAME\s+DEFAULT\s+URL\s+LIMIT\s+ACCOUNTS/);
+    expect(text).toMatch(/demo\s+yes\s+https:\/\/demo\.example\.com\s+—\s+main/);
+    expect(text).toMatch(/local-dev\s+—\s+http:\/\/localhost:5173\s+—\s+main, admin/);
+    expect(text).toMatch(/public-docs\s.*—$/m);
+    // The list names the accounts; how each signs in is `get` and `project account list`.
+    expect(text).not.toContain('@');
     expect(text).not.toContain(SECRET);
     expect(text.toLowerCase()).not.toContain('password');
+  });
+
+  it("a backend project's list shows how each environment signs in to the API", async () => {
+    const { credentialsPath } = makeCreds();
+    const out: string[] = [];
+    await runEnvList(
+      { ...COMMON, output: 'text', projectId: PROJECT_ID },
+      {
+        credentialsPath,
+        fetchImpl: makeFetch([], () => ({
+          body: {
+            environments: [
+              apiEnv({ auth: 'bearer', credentialSet: true }),
+              { ...apiEnv(), name: 'open', isDefault: false },
+            ],
+          },
+        })),
+        stdout: l => out.push(l),
+      },
+    );
+    const lines = out.join('\n').split('\n');
+    expect(lines[0]).toMatch(/^NAME\s+DEFAULT\s+URL\s+LIMIT\s+AUTH$/);
+    expect(lines[1]).toMatch(/^demo\s.*\sbearer \(credential set\)$/);
+    expect(lines[2]).toMatch(/^open\s.*\snone$/);
   });
 
   it('says how to create one when the project has no environments', async () => {
@@ -967,208 +1026,7 @@ describe('runEnvCreate', () => {
     expect(error).toMatchObject({ code: 'CONFLICT', exitCode: 6, nextAction: 'x' });
   });
 
-  it.each([
-    [{ signIn: 'otp' }, { signIn: 'otp', otpChannels: ['email'] }],
-    [
-      { signIn: 'otp', otpChannel: ['sms,email', 'sms'] },
-      { signIn: 'otp', otpChannels: ['sms', 'email'] },
-    ],
-    [
-      { signIn: 'sso', sessionTtl: 'never' },
-      { signIn: 'manual', sessionReuseTtlSeconds: -1 },
-    ],
-    [
-      { signIn: 'credentials', username: 'qa', password: SECRET },
-      { signIn: 'account', username: 'qa', password: SECRET },
-    ],
-  ])('adds explicit sign-in fields %j', async (flags, expected) => {
-    const { credentialsPath } = makeCreds();
-    const calls: Call[] = [];
-    await runEnvCreate(
-      {
-        ...COMMON,
-        projectId: PROJECT_ID,
-        name: 'staging',
-        url: 'https://staging.example.com',
-        ...flags,
-      },
-      {
-        credentialsPath,
-        fetchImpl: makeFetch(calls, () => ({ body: { environment: env(), created: true } })),
-        stdout: () => {},
-        stderr: () => {},
-      },
-    );
-    expect(calls[0]!.body).toEqual({
-      name: 'staging',
-      url: 'https://staging.example.com',
-      ...expected,
-    });
-  });
-
-  it.each([
-    [{ signIn: 'account' }, '--username'],
-    [{ signIn: 'account', username: 'qa' }, '--password'],
-    [{ signIn: 'public', username: 'qa' }, '--username'],
-    [{ signIn: 'otp', passwordFile: '/missing' }, '--password-file'],
-    [{ signIn: 'manual', password: SECRET }, '--password'],
-    [{ signIn: 'public', otpChannel: ['sms'] }, '--otp-channel'],
-    [{ otpChannel: ['email'] }, '--otp-channel'],
-    [{ signIn: 'otp', otpChannel: ['push'] }, '--otp-channel'],
-    [
-      { signIn: 'otp', url: LOCAL_URL },
-      '--sign-in otp and --sign-in manual are not available for local environments',
-    ],
-    [
-      { signIn: 'manual', url: LOCAL_URL },
-      '--sign-in otp and --sign-in manual are not available for local environments',
-    ],
-  ])(
-    'rejects invalid sign-in create flags %j before request and file read',
-    async (flags, hint) => {
-      const { credentialsPath } = makeCreds();
-      const calls: Call[] = [];
-      const error = (await runEnvCreate(
-        {
-          ...COMMON,
-          projectId: PROJECT_ID,
-          name: 'staging',
-          url: 'local' in flags ? undefined : 'https://staging.example.com',
-          ...flags,
-        },
-        { credentialsPath, fetchImpl: makeFetch(calls, () => ({ body: {} })), stdout: () => {} },
-      ).catch(e => e)) as ApiError;
-      expect(error.code).toBe('VALIDATION_ERROR');
-      expect(error.exitCode).toBe(5);
-      expect(`${error.message} ${error.nextAction}`).toContain(hint);
-      if ('passwordFile' in flags && flags.passwordFile === '/missing')
-        expect(error.details.reason).toBe('invalid_sign_in_flags');
-      if ('local' in flags && 'signIn' in flags)
-        expect(error.details.reason).toBe('local-environment-sign-in-unsupported');
-      expect(calls).toEqual([]);
-    },
-  );
-
-  it.each([
-    [
-      { password: SECRET, passwordFile: '/missing' },
-      '--password and --password-file are mutually exclusive.',
-    ],
-    [{ username: '   ', password: SECRET }, '--username must not be empty or whitespace-only.'],
-    [{ username: 'qa', password: '   ' }, '--password must not be empty or whitespace-only.'],
-  ])('uses the sign-in refusal contract for credential flags %j', async (flags, nextAction) => {
-    {
-      const { credentialsPath } = makeCreds();
-      const calls: Call[] = [];
-      const stdout: string[] = [];
-      const error = await runEnvCreate(
-        {
-          ...COMMON,
-          projectId: PROJECT_ID,
-          name: 'staging',
-          url: 'https://staging.example.com',
-          ...flags,
-        },
-        {
-          credentialsPath,
-          fetchImpl: makeFetch(calls, () => ({ body: {} })),
-          stdout: line => stdout.push(line),
-        },
-      ).catch(e => e as ApiError);
-      expect(error).toMatchObject({
-        code: 'VALIDATION_ERROR',
-        exitCode: 5,
-        nextAction,
-        details: { reason: 'invalid_sign_in_flags' },
-      });
-      expect(calls).toEqual([]);
-      expect(stdout).toEqual([]);
-    }
-  });
-
-  it.each(['constructor', '__proto__', 'toString'])(
-    'rejects inherited --sign-in %s before request',
-    async signIn => {
-      const { credentialsPath } = makeCreds();
-      const calls: Call[] = [];
-      const error = (await runEnvCreate(
-        {
-          ...COMMON,
-          projectId: PROJECT_ID,
-          name: 'staging',
-          url: 'https://staging.example.com',
-          signIn,
-        },
-        { credentialsPath, fetchImpl: makeFetch(calls, () => ({ body: {} })), stdout: () => {} },
-      ).catch(e => e)) as ApiError;
-      expect(error.exitCode).toBe(5);
-      expect(error.details.reason).toBe('invalid_sign_in_flags');
-      expect(calls).toEqual([]);
-    },
-  );
-
-  it.each([
-    [
-      'manual',
-      'SSO selected: runs will NOT be signed in until someone logs in once in the Portal (project → Settings → Environments → staging → Log in).',
-    ],
-    [
-      'otp',
-      'OTP selected: see the provisioned inbox/phone in the Portal (project → Settings → Environments → staging).',
-    ],
-  ])('shows a text hint after creating %s', async (signIn, hint) => {
-    const { credentialsPath } = makeCreds();
-    const stdout: string[] = [];
-    const stderr: string[] = [];
-    const deps = {
-      credentialsPath,
-      fetchImpl: makeFetch([], () => ({
-        body: {
-          environment: env({ name: 'staging', signIn: { mode: signIn, username: null } }),
-          created: true,
-        },
-      })),
-      stdout: (line: string) => stdout.push(line),
-      stderr: (line: string) => stderr.push(line),
-    };
-    const opts = {
-      ...COMMON,
-      output: 'text' as const,
-      projectId: PROJECT_ID,
-      name: 'staging',
-      url: 'https://staging.example.com',
-      signIn,
-    };
-    await runEnvCreate(opts, deps);
-    expect(stderr.join('\n')).toContain(hint);
-    expect(stdout.join('\n')).not.toContain(hint);
-    stderr.length = 0;
-    await runEnvCreate({ ...opts, output: 'json' }, deps);
-    expect(stderr.join('\n')).not.toContain(hint);
-  });
-
-  it.each([[{ password: 'pw' }], [{ username: 'qa@example.com' }]])(
-    'refuses half a test account without --sign-in (%j) before any request',
-    async creds => {
-      const { credentialsPath } = makeCreds();
-      const calls: Call[] = [];
-      const error = (await runEnvCreate(
-        {
-          ...COMMON,
-          projectId: PROJECT_ID,
-          name: 'staging',
-          url: 'https://staging.example.com',
-          ...creds,
-        },
-        { credentialsPath, fetchImpl: makeFetch(calls, () => ({ body: {} })), stdout: () => {} },
-      ).catch(e => e)) as ApiError;
-      expect(error.exitCode).toBe(5);
-      expect(error.nextAction).toContain('go together');
-      expect(calls).toEqual([]);
-    },
-  );
-
-  it('POSTs { name, url, username, password, setDefault } and no idempotency key', async () => {
+  it('POSTs { name, url, setDefault } and no idempotency key', async () => {
     const { credentialsPath } = makeCreds();
     const calls: Call[] = [];
     const created = env({ name: 'staging', url: 'https://staging.example.com', isDefault: true });
@@ -1178,8 +1036,6 @@ describe('runEnvCreate', () => {
         projectId: PROJECT_ID,
         name: 'staging',
         url: 'https://staging.example.com',
-        username: 'qa@example.com',
-        password: SECRET,
         setDefault: true,
       },
       {
@@ -1196,8 +1052,6 @@ describe('runEnvCreate', () => {
     expect(call!.body).toEqual({
       name: 'staging',
       url: 'https://staging.example.com',
-      username: 'qa@example.com',
-      password: SECRET,
       setDefault: true,
     });
     expect(Object.keys(call!.headers).map(k => k.toLowerCase())).not.toContain('idempotency-key');
@@ -1249,8 +1103,6 @@ describe('runEnvCreate', () => {
         projectId: PROJECT_ID,
         name: 'local-dev',
         url: LOCAL_URL,
-        username: 'dev',
-        password: SECRET,
       },
       {
         credentialsPath,
@@ -1272,8 +1124,6 @@ describe('runEnvCreate', () => {
       name: 'local-dev',
       url: LOCAL_URL,
       originMode: 'local',
-      username: 'dev',
-      password: SECRET,
     });
   });
 
@@ -1469,65 +1319,7 @@ describe('runEnvCreate', () => {
     },
   );
 
-  it('reads --password-file instead of taking the secret inline', async () => {
-    const { credentialsPath, dir } = makeCreds();
-    const pwFile = join(dir, 'pw.txt');
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- writes into this test's own mkdtempSync temp dir, never user input.
-    writeFileSync(pwFile, `${SECRET}\n`, { mode: 0o600 });
-    const calls: Call[] = [];
-    await runEnvCreate(
-      {
-        ...COMMON,
-        projectId: PROJECT_ID,
-        name: 'local-dev',
-        url: LOCAL_URL,
-        username: 'dev',
-        passwordFile: pwFile,
-      },
-      {
-        credentialsPath,
-        localPortProbeDeps: LISTENING,
-        fetchImpl: makeFetch(calls, () => ({
-          body: { environment: env({ name: 'local-dev', url: LOCAL_URL }), created: true },
-        })),
-        stdout: () => {},
-        stderr: () => {},
-      },
-    );
-    expect((writes(calls)[0]!.body as { password: string }).password).toBe(SECRET);
-  });
-
-  it('never prints the password — text or JSON', async () => {
-    for (const output of ['text', 'json'] as const) {
-      const { credentialsPath } = makeCreds();
-      const out: string[] = [];
-      const err: string[] = [];
-      await runEnvCreate(
-        {
-          ...COMMON,
-          output,
-          projectId: PROJECT_ID,
-          name: 'local-dev',
-          url: LOCAL_URL,
-          username: 'dev',
-          password: SECRET,
-        },
-        {
-          credentialsPath,
-          localPortProbeDeps: LISTENING,
-          fetchImpl: makeFetch([], () => ({
-            body: { environment: env({ name: 'local-dev', url: LOCAL_URL }), created: true },
-          })),
-          stdout: l => out.push(l),
-          stderr: l => err.push(l),
-        },
-      );
-      expect(out.join('\n')).not.toContain(SECRET);
-      expect(err.join('\n')).not.toContain(SECRET);
-    }
-  });
-
-  it('never prints the password even if the server echoes it back in the response', async () => {
+  it('never prints a password the server echoes back in the response', async () => {
     // Same defense-in-depth as the `get` test above, exercised on the create
     // response shape (`{ environment, created }`).
     for (const output of ['text', 'json'] as const) {
@@ -1540,8 +1332,6 @@ describe('runEnvCreate', () => {
           projectId: PROJECT_ID,
           name: 'local-dev',
           url: LOCAL_URL,
-          username: 'dev',
-          password: SECRET,
         },
         {
           credentialsPath,
@@ -1563,7 +1353,7 @@ describe('runEnvCreate', () => {
     }
   });
 
-  it('--debug never traces the request password', async () => {
+  it('--debug never traces the request credential', async () => {
     const { credentialsPath } = makeCreds();
     const out: string[] = [];
     const err: string[] = [];
@@ -1573,16 +1363,15 @@ describe('runEnvCreate', () => {
         output: 'json',
         debug: true,
         projectId: PROJECT_ID,
-        name: 'local-dev',
-        url: LOCAL_URL,
-        username: 'dev',
-        password: SECRET,
+        name: 'api',
+        url: 'https://api.example.com',
+        auth: 'bearer',
+        credential: SECRET,
       },
       {
         credentialsPath,
-        localPortProbeDeps: LISTENING,
         fetchImpl: makeFetch([], () => ({
-          body: { environment: env({ name: 'local-dev', url: LOCAL_URL }), created: true },
+          body: { environment: apiEnv({ auth: 'bearer', credentialSet: true }), created: true },
         })),
         stdout: l => out.push(l),
         stderr: l => err.push(l),
@@ -1641,26 +1430,6 @@ describe('runEnvCreate', () => {
     expect(writes(calls)[0]!.body).toMatchObject({ url: LOCAL_URL, setDefault: true });
   });
 
-  it('refuses --password together with --password-file', async () => {
-    const { credentialsPath, dir } = makeCreds();
-    const pwFile = join(dir, 'pw.txt');
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- writes into this test's own mkdtempSync temp dir, never user input.
-    writeFileSync(pwFile, SECRET);
-    await expect(
-      runEnvCreate(
-        {
-          ...COMMON,
-          projectId: PROJECT_ID,
-          name: 'x',
-          url: LOCAL_URL,
-          password: SECRET,
-          passwordFile: pwFile,
-        },
-        { credentialsPath, fetchImpl: makeFetch([], () => ({ body: {} })), stdout: () => {} },
-      ),
-    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
-  });
-
   it('surfaces a server FEATURE_GATED envelope as exit 13', async () => {
     const { credentialsPath } = makeCreds();
     let thrown: unknown;
@@ -1680,36 +1449,6 @@ describe('runEnvCreate', () => {
     expect((thrown as ApiError).code).toBe('FEATURE_GATED');
     expect((thrown as ApiError).exitCode).toBe(13);
   });
-
-  it('validates credential flags before any request', async () => {
-    const { credentialsPath, dir } = makeCreds();
-    const pwFile = join(dir, 'pw.txt');
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- writes into this test's own mkdtempSync temp dir, never user input.
-    writeFileSync(pwFile, SECRET);
-    const calls: Call[] = [];
-    const out: string[] = [];
-    await expect(
-      runEnvCreate(
-        {
-          ...COMMON,
-          projectId: PROJECT_ID,
-          name: 'local-dev',
-          url: LOCAL_URL,
-          password: SECRET,
-          passwordFile: pwFile,
-        },
-        {
-          credentialsPath,
-          fetchImpl: makeFetch(calls, () => ({ body: {} })),
-          stdout: l => out.push(l),
-          stderr: () => {},
-        },
-      ),
-    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
-    // Nothing was printed and the password file was never read.
-    expect(out).toEqual([]);
-    expect(calls).toEqual([]);
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1717,13 +1456,13 @@ describe('runEnvCreate', () => {
 // ---------------------------------------------------------------------------
 
 describe('runEnvUpdate', () => {
-  it('never prints the password — text or JSON, even if the server echoes it back', async () => {
+  it('never prints a password the server echoes back — text or JSON', async () => {
     for (const output of ['text', 'json'] as const) {
       {
         const { credentialsPath } = makeCreds();
         const out: string[] = [];
         await runEnvUpdate(
-          { ...COMMON, output, projectId: PROJECT_ID, name: 'demo', password: SECRET },
+          { ...COMMON, output, projectId: PROJECT_ID, name: 'demo', rename: 'demo' },
           {
             credentialsPath,
             fetchImpl: makeFetch([], () => ({
@@ -1741,7 +1480,7 @@ describe('runEnvUpdate', () => {
     }
   });
 
-  it('--debug never traces the request password', async () => {
+  it('--debug never traces the request credential', async () => {
     const { credentialsPath } = makeCreds();
     const out: string[] = [];
     const err: string[] = [];
@@ -1752,11 +1491,13 @@ describe('runEnvUpdate', () => {
         debug: true,
         projectId: PROJECT_ID,
         name: 'demo',
-        password: SECRET,
+        credential: SECRET,
       },
       {
         credentialsPath,
-        fetchImpl: makeFetch([], () => ({ body: { environment: env() } })),
+        fetchImpl: makeFetch([], () => ({
+          body: { environment: apiEnv({ auth: 'bearer', credentialSet: true }) },
+        })),
         stdout: l => out.push(l),
         stderr: l => err.push(l),
       },
@@ -1768,34 +1509,13 @@ describe('runEnvUpdate', () => {
     expect(err.some(line => line.startsWith('[debug '))).toBe(true);
   });
 
-  it('clear credentials requires both no stored credentials and no username in the response', async () => {
-    const { credentialsPath } = makeCreds();
-    const error = await runEnvUpdate(
-      { ...COMMON, projectId: PROJECT_ID, name: 'demo', clearCredentials: true },
-      {
-        credentialsPath,
-        fetchImpl: makeFetch([], () => ({
-          body: {
-            environment: env({ signIn: { mode: 'account', username: 'stale@example.com' } }),
-          },
-        })),
-        stdout: () => {},
-        stderr: () => {},
-      },
-    ).catch(e => e as ApiError);
-    expect(error).toMatchObject({
-      code: 'UNSUPPORTED',
-      nextAction: expect.stringContaining('server did not apply --clear-credentials'),
-    });
-  });
-
   it('preserves a Portal-only conflict after the compatible retry', async () => {
     const { credentialsPath } = makeCreds();
     const calls: Call[] = [];
     const nextAction = 'Open https://portal.example.com/settings/environments';
     const error = await onFakeTimers(() =>
       runEnvUpdate(
-        { ...COMMON, projectId: PROJECT_ID, name: 'demo', clearCredentials: true },
+        { ...COMMON, projectId: PROJECT_ID, name: 'demo', vars: ['REGION=west'] },
         {
           credentialsPath,
           fetchImpl: makeFetch(calls, call =>
@@ -1829,12 +1549,12 @@ describe('runEnvUpdate', () => {
   });
 
   it.each([
-    ['manual', 'text', true],
-    ['manual', 'json', false],
-    ['account', 'text', false],
+    [['coach', 'owner'], 'text', true],
+    [['coach'], 'json', false],
+    [[], 'text', false],
   ] as const)(
-    'a --url change on a %s environment in %s mode warns about the captured session: %s',
-    async (mode, output, warns) => {
+    'a --url change with saved logins %j in %s mode says they were made on the old address: %s',
+    async (saved, output, warns) => {
       const { credentialsPath } = makeCreds();
       const stderr: string[] = [];
       await runEnvUpdate(
@@ -1845,7 +1565,10 @@ describe('runEnvUpdate', () => {
             body: {
               environment: env({
                 name: 'sso',
-                signIn: { mode, username: null },
+                accounts: [
+                  { name: 'main', signIn: 'account', username: 'qa@example.com' },
+                  ...saved.map(name => ({ name, signIn: 'manual', username: null })),
+                ],
                 url: 'https://new.example.com',
               }),
             },
@@ -1854,9 +1577,13 @@ describe('runEnvUpdate', () => {
           stderr: (line: string) => stderr.push(line),
         },
       );
-      expect(
-        stderr.some(line => line.includes('SSO session captured on its previous address')),
-      ).toBe(warns);
+      expect(stderr).toEqual(
+        warns
+          ? [
+              'A saved login (coach, owner) was made on the previous address; if the site changed, log in again in the Portal (project → Settings → Environments → sso → Log in).',
+            ]
+          : [],
+      );
     },
   );
 
@@ -1864,17 +1591,25 @@ describe('runEnvUpdate', () => {
     const { credentialsPath } = makeCreds();
     const calls: Call[] = [];
     await runEnvUpdate(
-      { ...COMMON, projectId: PROJECT_ID, name: 'local-dev', username: 'dev2', rename: 'local' },
+      {
+        ...COMMON,
+        projectId: PROJECT_ID,
+        name: 'local-dev',
+        url: 'https://new.example.com',
+        rename: 'local',
+      },
       {
         credentialsPath,
-        fetchImpl: makeFetch(calls, () => ({ body: { environment: env({ name: 'local' }) } })),
+        fetchImpl: makeFetch(calls, () => ({
+          body: { environment: env({ name: 'local', url: 'https://new.example.com' }) },
+        })),
         stdout: () => {},
         stderr: () => {},
       },
     );
     expect(calls[0]!.method).toBe('PATCH');
     expect(calls[0]!.url).toContain(`/projects/${PROJECT_ID}/env/local-dev`);
-    expect(calls[0]!.body).toEqual({ username: 'dev2', rename: 'local' });
+    expect(calls[0]!.body).toEqual({ url: 'https://new.example.com', rename: 'local' });
     expect(Object.keys(calls[0]!.headers).map(k => k.toLowerCase())).not.toContain(
       'idempotency-key',
     );
@@ -1927,7 +1662,10 @@ describe('runEnvUpdate', () => {
         { ...COMMON, projectId: PROJECT_ID, name: 'demo' },
         { credentialsPath, fetchImpl: makeFetch(calls, () => ({ body: {} })), stdout: () => {} },
       ),
-    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    ).rejects.toMatchObject({
+      code: 'VALIDATION_ERROR',
+      nextAction: expect.stringContaining('--url, --rename, --var, --max-concurrency, --auth'),
+    });
     expect(calls).toEqual([]);
   });
 
@@ -1935,7 +1673,7 @@ describe('runEnvUpdate', () => {
     const { credentialsPath } = makeCreds();
     const calls: Call[] = [];
     await runEnvUpdate(
-      { ...COMMON, projectId: PROJECT_ID, name: 'pr 12/preview', username: 'x' },
+      { ...COMMON, projectId: PROJECT_ID, name: 'pr 12/preview', rename: 'preview' },
       {
         credentialsPath,
         fetchImpl: makeFetch(calls, () => ({ body: { environment: env() } })),
@@ -1944,34 +1682,6 @@ describe('runEnvUpdate', () => {
       },
     );
     expect(calls[0]!.url).toContain('/env/pr%2012%2Fpreview');
-  });
-
-  it('also validates credential flags before any request', async () => {
-    const { credentialsPath, dir } = makeCreds();
-    const pwFile = join(dir, 'pw.txt');
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- writes into this test's own mkdtempSync temp dir, never user input.
-    writeFileSync(pwFile, SECRET);
-    const calls: Call[] = [];
-    const out: string[] = [];
-    await expect(
-      runEnvUpdate(
-        {
-          ...COMMON,
-          projectId: PROJECT_ID,
-          name: 'demo',
-          password: SECRET,
-          passwordFile: pwFile,
-        },
-        {
-          credentialsPath,
-          fetchImpl: makeFetch(calls, () => ({ body: {} })),
-          stdout: l => out.push(l),
-          stderr: () => {},
-        },
-      ),
-    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
-    expect(out).toEqual([]);
-    expect(calls).toEqual([]);
   });
 });
 
@@ -2181,7 +1891,7 @@ describe('runEnvSetDefault', () => {
 });
 
 describe('environment compatibility contracts', () => {
-  it('appends login and variables after the legacy environment detail lines', async () => {
+  it('prints the accounts and variables after the environment detail lines', async () => {
     const output: string[] = [];
     const { credentialsPath } = makeCreds();
     await runEnvGet(
@@ -2193,12 +1903,13 @@ describe('environment compatibility contracts', () => {
         stderr: () => {},
       },
     );
-    expect(output[0]?.split('\n').slice(0, 7)).toEqual([
+    expect(output[0]?.split('\n').slice(0, 8)).toEqual([
       'name:        demo',
       `id:          ${env().id}`,
       'default:     yes',
       `url:         ${env().url}`,
-      `signIn:      account (${env().signIn.username})`,
+      'accounts:    1',
+      '  main   account (qa+demo@example.com)',
       `updatedAt:   ${env().updatedAt}`,
       'variables:   0',
     ]);
@@ -2226,7 +1937,7 @@ describe('environment compatibility contracts', () => {
   it.each([
     ['create', 404],
     ['update', 404],
-    ['clear', 200],
+    ['update', 200],
   ] as const)(
     '%s refuses unsupported environment writes before any side effect (probe %s)',
     async (operation, status) => {
@@ -2257,12 +1968,7 @@ describe('environment compatibility contracts', () => {
               deps,
             )
           : runEnvUpdate(
-              {
-                ...COMMON,
-                projectId: PROJECT_ID,
-                name: 'demo',
-                ...(operation === 'clear' ? { clearCredentials: true } : { vars: ['REGION=west'] }),
-              },
+              { ...COMMON, projectId: PROJECT_ID, name: 'demo', vars: ['REGION=west'] },
               deps,
             );
       await expect(attempt).rejects.toMatchObject({
@@ -2292,7 +1998,7 @@ describe('environment compatibility contracts', () => {
       try {
         await onFakeTimers(async () => {
           if (operation === 'create') await runEnvCreate({ ...opts, url: env().url }, deps);
-          else if (operation === 'update') await runEnvUpdate({ ...opts, username: 'qa' }, deps);
+          else if (operation === 'update') await runEnvUpdate({ ...opts, rename: 'demo' }, deps);
           else await runEnvSetDefault(opts, deps);
         });
       } catch (err) {
@@ -2312,9 +2018,7 @@ describe('environment capability probe fallbacks', () => {
   it.each([
     { operation: 'create', resource: 'project', detail: false },
     { operation: 'update', resource: 'project', detail: false },
-    { operation: 'clear', resource: 'project', detail: false },
     { operation: 'update', resource: 'environment', detail: true },
-    { operation: 'clear', resource: 'environment', detail: true },
   ] as const)(
     '$operation preserves a missing $resource response from the capability probe',
     async ({ operation, resource, detail }) => {
@@ -2342,13 +2046,7 @@ describe('environment capability probe fallbacks', () => {
       const attempt =
         operation === 'create'
           ? runEnvCreate({ ...opts, url: env().url, vars: ['REGION=west'] }, deps)
-          : runEnvUpdate(
-              {
-                ...opts,
-                ...(operation === 'clear' ? { clearCredentials: true } : { vars: ['REGION=west'] }),
-              },
-              deps,
-            );
+          : runEnvUpdate({ ...opts, vars: ['REGION=west'] }, deps);
       await expect(attempt).rejects.toMatchObject({ ...envelope, httpStatus: 404, exitCode: 4 });
       expect(calls.map(call => call.method)).toEqual(detail ? ['GET', 'GET'] : ['GET']);
       expect(output).toEqual([]);
@@ -2422,7 +2120,6 @@ describe('environment capability probe fallbacks', () => {
         name: 'staging',
         rename: 'preview',
         url: 'https://preview.example.com',
-        username: 'preview-user',
         vars: ['REGION=west'],
       },
       {
@@ -2435,7 +2132,6 @@ describe('environment capability probe fallbacks', () => {
                   environment: env({
                     name: 'preview',
                     url: 'https://preview.example.com',
-                    signIn: { mode: 'account', username: 'preview-user' },
                     variables: undefined,
                   }),
                 },
@@ -2447,7 +2143,7 @@ describe('environment capability probe fallbacks', () => {
     ).catch((error: unknown) => error);
     expect(error).toMatchObject({ code: 'UNSUPPORTED', exitCode: 7, details: {} });
     expect((error as ApiError).message).toContain("environment 'preview' was updated");
-    expect((error as ApiError).message).toContain('--rename / --url / --username applied');
+    expect((error as ApiError).message).toContain('--rename / --url applied');
     expect((error as ApiError).nextAction).toContain(
       `testsprite project env update preview --var KEY=VALUE`,
     );
@@ -2455,41 +2151,6 @@ describe('environment capability probe fallbacks', () => {
     expect((error as ApiError).nextAction).not.toContain('REGION=west');
     expect(calls.map(call => call.method)).toEqual(['GET', 'PATCH']);
     expect(calls[1]?.body).toMatchObject({ rename: 'preview', variables: { REGION: 'west' } });
-  });
-
-  it('reports a supplied password without claiming its hidden value when variables were ignored', async () => {
-    const { credentialsPath } = makeCreds();
-    const calls: Call[] = [];
-    const output: string[] = [];
-    const password = 'receipt-password-value-never-print';
-    const error = await runEnvUpdate(
-      { ...COMMON, projectId: PROJECT_ID, name: 'staging', password, vars: ['REGION=west'] },
-      {
-        credentialsPath,
-        fetchImpl: makeFetch(calls, call =>
-          call.method === 'GET'
-            ? errorEnvelope('FORBIDDEN', 403)
-            : {
-                body: {
-                  environment: env({ name: 'staging', variables: undefined }),
-                },
-              },
-        ),
-        stdout: line => output.push(line),
-        stderr: line => output.push(line),
-      },
-    ).catch((error: unknown) => error);
-    expect(error).toMatchObject({ code: 'UNSUPPORTED', exitCode: 7, details: {} });
-    expect((error as ApiError).message).toContain(
-      '--password was supplied; its stored value is not returned',
-    );
-    expect((error as ApiError).nextAction).toContain(
-      `testsprite project env update staging --var KEY=VALUE`,
-    );
-    expect(JSON.stringify(error)).not.toContain(password);
-    expect(output.join('\n')).not.toContain(password);
-    expect(calls.map(call => call.method)).toEqual(['GET', 'PATCH']);
-    expect(calls[1]?.body).toMatchObject({ password, variables: { REGION: 'west' } });
   });
 
   it('keeps post-write confirmation after an unavailable probe and says exactly what was created', async () => {
@@ -2561,7 +2222,10 @@ describe('dot environment names are refused by every verb', () => {
     {
       label: 'update',
       run: (name, deps) =>
-        runEnvUpdate({ ...COMMON, projectId: PROJECT_ID, name, username: 'u' }, deps),
+        runEnvUpdate(
+          { ...COMMON, projectId: PROJECT_ID, name, url: 'https://x.example.com' },
+          deps,
+        ),
     },
     {
       label: 'update --rename',
@@ -2657,7 +2321,7 @@ describe('API sign-in flags', () => {
     ...overrides,
   });
   const backendEnv = (overrides: Partial<Api> = {}) =>
-    env({ signIn: { mode: 'public', username: null }, api: api(overrides) });
+    env({ accounts: undefined, api: api(overrides) });
 
   function writeFile(name: string, content: string): string {
     const dir = mkdtempSync(join(tmpdir(), 'cli-env-auth-'));

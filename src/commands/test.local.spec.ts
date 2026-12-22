@@ -628,7 +628,7 @@ describe('run on a local environment — happy path', () => {
         createTunnelClient: fakeTunnel().factory,
       },
     );
-    expect(takeTelemetryExtras()).toMatchObject({ local: true, localConcurrencyLimit: 5 });
+    expect(takeTelemetryExtras()).toMatchObject({ local: true });
   });
   it('records the local slot but no traffic when a single trigger is refused', async () => {
     takeTelemetryExtras();
@@ -661,7 +661,7 @@ describe('run on a local environment — happy path', () => {
       ),
     ).rejects.toMatchObject({ exitCode: 6 });
     // The slot is configured but nothing went through the tunnel.
-    expect(takeTelemetryExtras()).toMatchObject({ local: true, localConcurrencyLimit: 5 });
+    expect(takeTelemetryExtras()).toMatchObject({ local: true });
   });
   it('mints, connects, triggers with tunnelClientId and the loopback target, then deletes', async () => {
     const port = 5173;
@@ -696,7 +696,6 @@ describe('run on a local environment — happy path', () => {
     expect(mint).toBeDefined();
     expect(trigger?.body).toEqual({
       testIds: ['test_xyz'],
-      maxConcurrency: 5,
       targetUrl: target,
       tunnelClientId: MINT_BODY.clientId,
     });
@@ -2514,7 +2513,6 @@ describe('run on a local environment — --env', () => {
     const trigger = calls.find(c => c.method === 'POST' && c.url.includes('/runs'));
     expect(trigger?.body).toEqual({
       testIds: ['test_xyz'],
-      maxConcurrency: 5,
       targetUrl: target,
       tunnelClientId: MINT_BODY.clientId,
       environment: 'local-dev',

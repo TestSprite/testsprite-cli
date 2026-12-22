@@ -104,6 +104,11 @@ export interface ResultDetail {
   code?: string | null;
   videoUrl: string | null;
   envId: string | null;
+  /**
+   * The account the result ran as, by name. Null when it ran signed out or
+   * recorded none; absent from an older backend.
+   */
+  account?: string | null;
   created: string;
   modified: string;
   /** The first step, in numeric order, whose status is `failed`. */

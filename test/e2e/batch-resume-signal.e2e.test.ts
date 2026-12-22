@@ -187,8 +187,6 @@ async function runBatch(
       'selected',
       '--timeout',
       '30',
-      '--max-concurrency',
-      '1',
       '--output',
       output,
     ],

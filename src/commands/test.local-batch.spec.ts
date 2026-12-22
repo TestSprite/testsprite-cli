@@ -19,9 +19,9 @@ describe('native project launches on a local environment', () => {
     expect(h.launches()).toHaveLength(1);
     expect(h.launches()[0]!.body).toMatchObject({
       testIds: tests.map(test => test.id),
-      maxConcurrency: 5,
       tunnelClientId: 'client-local',
     });
+    expect(h.launches()[0]!.body).not.toHaveProperty('maxConcurrency');
     expect(h.output()).toMatchObject({
       runs: [{ runId: 'exec-P' }],
       summary: { total: 60, passed: 60 },
@@ -29,16 +29,16 @@ describe('native project launches on a local environment', () => {
     expect(h.stops()).toBe(1);
     expect(h.calls.filter(call => call.method === 'DELETE')).toHaveLength(1);
   });
-  it('sends one request per project, with no idempotency key, without dividing the server cap', async () => {
+  it('sends one request per project, with no idempotency key, and never a limit through a tunnel', async () => {
     const h = fixture([
       { id: 'a', projectId: 'P', type: 'frontend' },
       { id: 'b', projectId: 'Q', type: 'frontend' },
     ]);
-    await h.run(['a', 'b', '--max-concurrency', '7']);
+    await h.run(['a', 'b']);
     const launches = h.launches();
     expect(launches.map(call => call.url.pathname.split('/').at(-2))).toEqual(['P', 'Q']);
     expect(launches.map(call => call.key)).toEqual([null, null]);
-    expect(launches.every(call => call.body?.maxConcurrency === 7)).toBe(true);
+    expect(launches.some(call => 'maxConcurrency' in call.body!)).toBe(false);
   });
   it('distinguishes an unconfirmed launch from projects never attempted after a transport outage', async () => {
     const raw = {
@@ -189,12 +189,13 @@ describe('native project launches on a local environment', () => {
     expect(h.launches()[0]!.body).not.toHaveProperty('tunnelClientId');
     expect(h.calls.some(call => call.url.pathname.endsWith('/tunnel'))).toBe(false);
   });
-  it('records the server limit without inventing the deleted dispatcher peak', async () => {
+  it('records a local run without a limit or a dispatcher peak', async () => {
     takeTelemetryExtras();
     const h = fixture(cases(2));
     await h.run(['test-0', 'test-1']);
     const extras = takeTelemetryExtras();
-    expect(extras).toMatchObject({ local: true, localConcurrencyLimit: 5 });
+    expect(extras).toMatchObject({ local: true });
+    expect(extras).not.toHaveProperty('localConcurrencyLimit');
     expect(extras).not.toHaveProperty('localPeakInFlight');
   });
 });

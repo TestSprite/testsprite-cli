@@ -83,7 +83,16 @@ describe('createProjectCommand', () => {
   it('exposes project subcommands', () => {
     const project = createProjectCommand();
     const names = project.commands.map(c => c.name()).sort();
-    expect(names).toEqual(['create', 'delete', 'env', 'get', 'list', 'update']);
+    expect(names).toEqual([
+      'account',
+      'create',
+      'delete',
+      'env',
+      'get',
+      'list',
+      'settings',
+      'update',
+    ]);
   });
 
   it('list exposes the pagination flags from the design contract', () => {

@@ -124,6 +124,12 @@ describe('renderResultDetail', () => {
     ]);
   });
 
+  it('names the account the result ran as, under the ids', () => {
+    const lines = renderResultDetail({ ...DETAIL, account: 'coach' }).split('\n');
+    expect(lines[lines.indexOf('caseKey:        test_1') + 1]).toBe('account:        coach');
+    expect(renderResultDetail({ ...DETAIL, account: null })).not.toContain('account:');
+  });
+
   it('prints no step but the failed one: every step is in the JSON', () => {
     const text = renderResultDetail(DETAIL);
     expect(text).not.toContain('Click the cart icon');

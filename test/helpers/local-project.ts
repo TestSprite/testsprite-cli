@@ -104,7 +104,6 @@ export function fixture(
               name: (call.body?.environment as string) ?? 'default',
             },
             tunnelClientId: call.body?.tunnelClientId as string | undefined,
-            maxConcurrency: call.body?.maxConcurrency as number,
           }),
         );
       }
